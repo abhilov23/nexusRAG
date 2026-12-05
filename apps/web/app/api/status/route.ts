@@ -41,9 +41,17 @@ export async function GET(request: Request) {
     );
   }
 
-  const [database, cache] = await Promise.all([
+  const aiServiceUrl = process.env.AI_SERVICE_URL || "http://localhost:8000";
+
+  const [database, cache, aiService] = await Promise.all([
     timed(() => db.$queryRaw`SELECT 1`),
     timed(() => redis.ping()),
+    timed(async () => {
+      const response = await fetch(`${aiServiceUrl.replace(/\/$/, "")}/health`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    }, 2000),
   ]);
   const ok = database.ok && cache.ok;
 
@@ -51,7 +59,7 @@ export async function GET(request: Request) {
     {
       ok,
       time: new Date().toISOString(),
-      services: { database, cache },
+      services: { database, cache, aiService },
     },
     { headers: { "Cache-Control": "no-store", ...rateLimitHeaders(limit) } },
   );

@@ -80,6 +80,36 @@ export function computeRetrievalMetrics(
   };
 }
 
+export function computeNdcgAtK(
+  retrievedPaths: string[],
+  expectedPaths: string[],
+  k: number,
+): number | null {
+  const expected = Array.from(
+    new Set(expectedPaths.map(normalizePath).filter((path) => path.length > 0)),
+  );
+  if (expected.length === 0 || k <= 0) return null;
+
+  const top = uniquePaths(retrievedPaths).slice(0, k);
+  if (top.length === 0) return 0;
+
+  let dcg = 0;
+  for (let i = 0; i < top.length; i += 1) {
+    const path = top[i]!;
+    if (expected.some((candidate) => matchesExpectedPath(path, candidate))) {
+      dcg += 1 / Math.log2(i + 2);
+    }
+  }
+
+  const idealHits = Math.min(expected.length, k);
+  let idcg = 0;
+  for (let i = 0; i < idealHits; i += 1) {
+    idcg += 1 / Math.log2(i + 2);
+  }
+
+  return idcg > 0 ? dcg / idcg : 0;
+}
+
 export function mean(values: number[]): number | null {
   if (values.length === 0) return null;
   return values.reduce((sum, value) => sum + value, 0) / values.length;

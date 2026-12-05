@@ -1,417 +1,305 @@
 <img width="2800" height="560" alt="nexusrag-hero-banner" src="https://github.com/user-attachments/assets/4ffb93d7-9040-4011-b45c-6dacd0b4b39f" />
 
-Large repositories do not fit in a model's context window, and pasting one in
-would be slow, expensive and mostly noise. NexusRAG takes the other route: it
-parses a repository into code-aware chunks, indexes them for vector, lexical and
-graph search, and retrieves only the code that matters before an LLM ever sees
-the question. Every answer cites the files and symbols it used.
+# NexusRAG
+
+> **Code-aware repository intelligence: Tree-sitter AST indexing, 3-way hybrid retrieval (Qdrant + Elasticsearch + Neo4j), cited RAG answers, and multi-framework evaluation.**
+
+Large repositories overflow LLM context windows and drown naive text chunkers in noise. NexusRAG parses repositories along **Tree-sitter syntax boundaries**, builds a **symbol dependency graph**, and combines **vector search, BM25 lexical search, and graph traversal** via **Reciprocal Rank Fusion (RRF)** before an LLM ever sees a question. Every answer is constrained to retrieved `<source>` blocks with line-level citations, full retrieval trace telemetry, and benchmarked quality metrics.
 
 ```text
-"Where is authentication implemented?"
-"What depends on UserService?"
-"Trace what happens when POST /api/login is called."
-"Explain how the payment processing pipeline works."
+"Where is authentication implemented and how are sessions hashed?"
+"What depends on UserService or calls validateAccessToken?"
+"Trace a request from POST /api/ask through hybrid retrieval to PostgreSQL."
 ```
 
 ---
 
-## How it works
+## Key Engineering Highlights
 
-A repository moves through one ingestion pipeline and later through one query
-pipeline. The two halves are intentionally split:
+- **Polyglot Queue-Decoupled Pipeline**: Next.js 16 + BullMQ (TypeScript) handles GitHub validation, streaming archive ingestion, and object storage; FastAPI + Python handles Tree-sitter AST parsing, embeddings, indexing, 3-way hybrid retrieval, and LLM judging—bridged asynchronously via Redis BullMQ (`ai_service/bullmq/protocol.py` + `packages/queue`).
+- **AST-Aware Parsing & Code Graph**: Parses 50+ languages via `tree-sitter-language-pack`, attaching file imports and symbol metadata to each chunk while extracting `CALLS`, `IMPORTS`, and `CONTAINS` edges into Neo4j.
+- **3-Way Hybrid Retrieval + RRF (`k = 60`)**: Combines Qdrant cosine search, Elasticsearch BM25 (`code_shingles` camelCase/snake_case analyzer), and Neo4j multi-hop symbol expansion, followed by proximity deduplication and token-budgeted context packing (`tiktoken`).
+- **Multi-Framework RAG Evaluation & Observability**: Evaluated across **IR / BEIR metrics** (`Recall@K`, `Precision@K`, `MRR`, `NDCG@K`, `MAP@K`), **RAGAS**, **DeepEval**, and a **built-in LLM faithfulness/relevance judge**, paired with an interactive `/evaluations` dashboard and per-query Trace Drawer.
+- **Production Edge Hardening**: Origin/`Sec-Fetch-Site` CSRF enforcement, Redis fixed-window per-IP & per-account rate limiting, `Idempotency-Key` replay, 256-bit SHA-256-hashed Redis sessions, SSRF host allowlisting, archive path-traversal sanitization, and strict CSP/HSTS headers.
 
-- **Ingestion is TypeScript** (Next.js + a BullMQ worker). It deals with GitHub,
-  the database and object storage.
-- **Code understanding is Python** (FastAPI + a queue consumer). It deals with
-  Tree-sitter, embeddings and the three indexes.
+---
 
-They meet at the queue, not over HTTP, so indexing retries, resumes and scales
-independently of the web app.
+## System Architecture
 
 ```mermaid
-flowchart LR
-    Browser["Next.js UI"] --> Web["Next.js API"]
-    Web --> PG[("PostgreSQL")]
-    Web --> Redis[("Redis")]
-    Web -->|"enqueue ingest"| Redis
-    Redis --> Worker["Ingestion worker"]
-    Worker --> GitHub["GitHub"]
-    Worker --> R2[("Object storage")]
-    Worker -->|"enqueue indexing"| Redis
-    Redis --> AI["ai-service"]
-    AI --> R2
-    AI --> Qdrant[("Qdrant")]
-    AI --> ES[("Elasticsearch")]
-    AI --> Neo4j[("Neo4j")]
-    Web -->|"POST /ask"| AI
-    AI -->|"grounded answer + citations"| Web
+flowchart TB
+    subgraph Client["Web Client (Next.js App Router)"]
+        UI["Workspace / Chat / Graph / Evaluations UI"]
+    end
+
+    subgraph Edge["Next.js Application & Edge API"]
+        API["Route Handlers (/api/repositories, /api/ask, /api/graph, /api/evaluations)"]
+        PG[("PostgreSQL + Prisma")]
+        Redis[("Redis (Sessions, Rate Limits, BullMQ)")]
+    end
+
+    subgraph Ingestion["Stage 1: TypeScript Ingestion Worker"]
+        W1["BullMQ Worker (apps/worker)"]
+        GH["GitHub Archive Stream"]
+        S3[("Cloudflare R2 / MinIO S3")]
+    end
+
+    subgraph Intelligence["Stage 2: Python AI Service (apps/ai-service)"]
+        PyW["Python BullMQ Consumer"]
+        TS["Tree-sitter AST Chunker + Graph Builder"]
+        FastAPI["FastAPI (/ask, /judge, /health, /ready)"]
+        Qdrant[("Qdrant (Vectors)")]
+        ES[("Elasticsearch (BM25 + code_shingles)")]
+        Neo4j[("Neo4j (Symbol Graph)")]
+        LLM["OpenAI-Compatible Chat & Embeddings"]
+    end
+
+    UI -->|"Authenticated + CSRF-checked"| API
+    API --> PG
+    API --> Redis
+    API -->|"1. Enqueue ingest job"| Redis
+    Redis -->|"2. Consume ingest"| W1
+    W1 -->|"Stream tar.gz (512 MB cap)"| GH
+    W1 -->|"Upload snapshot"| S3
+    W1 -->|"3. Enqueue indexing job"| Redis
+    Redis -->|"4. Consume indexing"| PyW
+    PyW -->|"Stream tar.gz"| S3
+    PyW --> TS
+    TS --> Qdrant
+    TS --> ES
+    TS --> Neo4j
+    PyW -->|"5. Bearer-signed completion callback"| API
+    API -->|"POST /ask & /judge"| FastAPI
+    FastAPI --> Qdrant
+    FastAPI --> ES
+    FastAPI --> Neo4j
+    FastAPI --> LLM
 ```
 
 ---
 
-## System design
+## Pipelines
 
-### Ingestion
+### 1. Two-Stage Resumable Ingestion
 
-Submitting a repository is a five-stage pipeline. Each stage records its own
-status, and BullMQ retries with backoff before a repository is ever marked
-`FAILED`. The Python stage is handed the archive through a separate queue, so
-two consumers never race for the same job.
+Submitting a repository passes through a five-state lifecycle (`QUEUED → DOWNLOADING → UPLOADING → INDEXING → READY`, or `FAILED` after exponential-backoff retries). Keeping TypeScript archive fetching and Python indexing on separate BullMQ queues ensures workers never race for jobs and failed indexing retries directly from object storage without re-cloning GitHub.
 
 ```mermaid
 sequenceDiagram
     actor Dev
-    participant Web as Next.js API
-    participant DB as PostgreSQL
-    participant Queue as Redis BullMQ
-    participant Worker as Ingestion worker
-    participant GitHub
-    participant Store as Object storage
-    participant AI as ai-service
-    participant Indexes as Qdrant ES Neo4j
+    participant Web as "Next.js API"
+    participant DB as "PostgreSQL"
+    participant Queue as "Redis BullMQ"
+    participant Worker as "TS Worker"
+    participant GitHub as "GitHub"
+    participant Store as "R2 / MinIO"
+    participant AI as "Python Indexer"
+    participant Stores as "Qdrant + ES + Neo4j"
 
-    Dev->>Web: Submit repository URL
-    Web->>GitHub: Resolve metadata and default branch
-    Web->>DB: Insert repository (QUEUED)
-    Web->>Queue: Enqueue ingest job
+    Dev->>Web: Submit GitHub repository URL
+    Web->>GitHub: Validate URL & fetch HEAD commit SHA
+    Web->>DB: Upsert repository (QUEUED)
+    Web->>Queue: Enqueue repository-ingestion job
     Queue-->>Worker: Deliver job
     Worker->>DB: status = DOWNLOADING
-    Worker->>GitHub: Download commit archive
-    GitHub-->>Worker: tarball stream
+    Worker->>GitHub: Stream commit tar.gz (size-capped)
     Worker->>DB: status = UPLOADING
-    Worker->>Store: Stream archive
+    Worker->>Store: Upload snapshot archive
     Worker->>DB: status = INDEXING
-    Worker->>Queue: Enqueue indexing job
-    Queue-->>AI: Deliver job
-    AI->>Store: Read archive files
-    AI->>AI: Tree-sitter parse and chunk
-    AI->>AI: Embed chunks
-    AI->>Indexes: Write vectors, documents, symbol graph
-    AI->>Web: Report indexing complete
+    Worker->>Queue: Enqueue repository-indexing job
+    Queue-->>AI: Deliver indexing job
+    AI->>Store: Stream tar.gz + sanitize paths
+    AI->>AI: Tree-sitter AST parse + graph inference
+    AI->>Stores: Upsert vectors, BM25 docs, symbol graph
+    AI->>Web: POST /api/internal/indexing-complete
     Web->>DB: status = READY
-    Web-->>Dev: Repository ready to query
 ```
 
-Status lifecycle:
+### 2. 3-Way Hybrid Retrieval & Grounded Answering
 
-```text
-QUEUED → DOWNLOADING → UPLOADING → INDEXING → READY
-                                        ↘ FAILED (after retries)
-```
-
-### Query
-
-Questions never reach the model without evidence. Retrieval happens first, and
-the answer prompt contains only the retrieved code.
-
-```mermaid
-sequenceDiagram
-    actor Dev
-    participant Chat as Chat UI
-    participant API as Next.js API
-    participant AI as ai-service
-    participant Embed as Embedding provider
-    participant Qdrant
-    participant ES as Elasticsearch
-    participant LLM as Chat LLM
-
-    Dev->>Chat: Ask a question
-    Chat->>API: POST /api/ask
-    API->>API: Session and repository ownership
-    API->>AI: POST /ask
-    AI->>Embed: Embed the question
-    AI->>Qdrant: Vector search
-    AI->>ES: Fetch chunk documents for BM25
-    AI->>AI: Reciprocal rank fusion
-    AI->>AI: Build cited prompt from top chunks
-    AI->>LLM: Chat completion
-    LLM-->>AI: Answer
-    AI-->>API: Answer plus cited sources
-    API-->>Chat: Render answer, sources and trace
-```
-
-### Hybrid retrieval
-
-A cosine similarity and a BM25 score are not on a common scale, so fusing them
-by value would let whichever happens to produce larger numbers dominate. NexusRAG
-fuses by **rank position** instead (Reciprocal Rank Fusion, `k = 60`), which
-needs no normalisation and cannot be skewed by score scales. The same fusion
-rule is implemented on both sides (`packages/retrieval` and
-`ai_service/retrieval.py`) so the two never drift apart.
+Cosine similarity, BM25 scores, and graph proximity are on incomparable scales. NexusRAG fuses all three candidate streams by **rank position** (`RRF, k = 60`), applies proximity deduplication (`tolerance = 3` lines) and named-symbol tie-breaking, packs chunks inside a `tiktoken` budget, and records full retrieval traces in PostgreSQL (`QueryLog`).
 
 ```mermaid
 flowchart LR
-    Q["Question"] --> E["Embed"]
-    E --> V["Qdrant vector search"]
-    Q --> L["BM25 lexical search"]
-    V --> RRF["Reciprocal rank fusion"]
-    L --> RRF
-    RRF --> D["Deduplicate overlapping chunks"]
-    D --> P["Cited prompt with source blocks"]
-    P --> LLM["Chat model"]
-    LLM --> A["Answer with citations"]
+    Q["Developer Question"] --> E["Embed Query"]
+    Q --> Ident["Extract Code Identifiers"]
+    E --> Vec["Qdrant Vector Search"]
+    Q --> Lex["Elasticsearch BM25 (code_shingles)"]
+    Vec --> Seeds["Top Seed Symbols"]
+    Lex --> Seeds
+    Ident --> Graph["Neo4j Multi-Hop Graph Search"]
+    Seeds --> Graph
+    Vec --> RRF["Reciprocal Rank Fusion (k=60)"]
+    Lex --> RRF
+    Graph --> RRF
+    RRF --> Dedup["Proximity Dedup + Symbol Tie-Break"]
+    Dedup --> Budget["Tiktoken Budget Packer"]
+    Budget --> Prompt["Cited Source Prompt"]
+    Prompt --> LLM["Chat Model"]
+    LLM --> Ans["Grounded Answer + Trace + Judge"]
 ```
 
-If Elasticsearch is unreachable the lexical side contributes nothing and vector
-hits still answer the question; if the model has no API key, retrieval results
-are returned on their own rather than faked.
+---
 
-### Code graph
+## Multi-Framework Evaluation & Benchmarks
 
-Semantic search cannot answer "what depends on AuthService". Parsing also emits
-a symbol graph — files, symbols and the relationships between them — which is
-written to Neo4j and served to the `/graph` and `/code-graph` pages. Structural
-questions are answered by traversal, not by similarity.
+NexusRAG includes a reproducible benchmark suite (`pnpm ai:eval` / `uv run --project apps/ai-service python -m ai_service.evals --write`) evaluated against **16 ground-truth codebase QA queries** spanning **205 source files** in this repository (`872` Tree-sitter AST chunks vs `1,300` fixed-window baseline chunks, `872` symbol nodes, and `4,681` graph relationships, using the offline `384-d` subword-TFIDF vector baseline; `--live` swaps in live OpenAI-compatible embeddings, RAGAS, DeepEval, and NexusRAG's LLM judge).
+
+```mermaid
+flowchart LR
+    Corpus["205 Repository Files"] --> Fixed["Fixed-Window Chunker (1300 chunks)"]
+    Corpus --> AST["Tree-sitter AST Chunker (872 chunks)"]
+    AST --> Graph["Code Graph (872 nodes, 4681 edges)"]
+    Fixed --> Eval["16 Ground-Truth QA Queries"]
+    AST --> Eval
+    Graph --> Eval
+    Eval --> IR["IR / BEIR (Recall, MRR, NDCG, MAP)"]
+    Eval --> RAGAS["RAGAS (Context Precision/Recall)"]
+    Eval --> DeepEval["DeepEval (Contextual Precision/Recall)"]
+    Eval --> Judge["NexusRAG Native LLM Judge"]
+```
+
+### Chunking & Retrieval Ablation (`K = 10`)
+
+Measured on this repository via `benchmarks/EVALUATION_REPORT.md` and `benchmarks/latest_eval.json`:
+
+| Strategy | Chunks | Recall@5 | Recall@10 | MRR@10 | NDCG@10 | MAP@10 | Symbol Recall@10 | Hit@5 | p50 Latency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed-Window (1200c) + 2-Way RRF | 1,300 | 0.938 | 0.938 | 0.635 | 0.697 | 0.589 | 0.000 | 1.000 | 356.15 ms |
+| Tree-sitter AST + Dense Vector | 872 | 0.729 | 0.854 | 0.729 | 0.709 | 0.627 | 0.490 | 0.812 | 17.49 ms |
+| Tree-sitter AST + BM25 Lexical | 872 | 0.812 | 0.906 | 0.811 | 0.788 | 0.716 | 0.771 | 0.938 | 184.74 ms |
+| Tree-sitter AST + 2-Way RRF | 872 | **0.938** | **0.938** | **0.830** | **0.816** | **0.748** | 0.583 | **1.000** | 205.79 ms |
+| **NexusRAG (AST + 3-Way RRF + Graph)** | 872 | 0.875 | **0.938** | 0.792 | 0.798 | 0.729 | **0.740** | 0.938 | 231.76 ms |
+
+**Key Takeaways:**
+- **AST vs. Fixed-Window**: Tree-sitter AST chunking cuts chunk count by **32.9%** (`872` vs `1,300`), lowers p50 retrieval latency by **42.2%** (`205.79 ms` vs `356.15 ms`), and improves **MRR@10 by +30.7%** (`0.635 → 0.830`) and **NDCG@10 by +17.1%** (`0.697 → 0.816`).
+- **Hybrid Fusion vs. Single Signal**: 2-Way RRF beats Dense-only (`+13.9%` MRR@10, `+18.8%` Hit@5) and BM25-only (`+12.6%` Recall@5).
+- **Graph Expansion Impact**: Adding Neo4j 3-Way graph traversal boosts **Symbol Recall@10 by +26.8%** (`0.583 → 0.740`) over 2-Way RRF while achieving **93.8% Context Recall** and **91.7% Symbol Grounding Coverage** by pulling in callers, callees, and imported definitions across modules.
+
+### Multi-Framework Evaluation Summary (3-Way Hybrid)
+
+| Framework | Mode | Measured Results |
+| --- | --- | --- |
+| **IR / BEIR** | `exact-ground-truth` | Recall@10 = `0.938`, MRR = `0.792`, NDCG@10 = `0.798`, Hit@10 = `1.000`, Symbol Recall = `0.740` |
+| **RAGAS** | `structural-ground-truth` | Context Precision = `0.771`, Context Recall = `0.938`, Symbol Grounding = `0.917` |
+| **DeepEval** | `structural-ground-truth` | Contextual Precision = `0.771`, Contextual Recall = `0.938`, Top-1 Hit = `0.688` |
+| **NexusRAG Native Judge** | `live-llm` (when keyed) | Scores `faithfulness` & `relevance` (`0.0–1.0`) per query in `/evaluations` |
 
 ---
 
-## Tech stack
+## Tech Stack
 
-| Layer            | Technology                                         |
-| ---------------- | -------------------------------------------------- |
-| Frontend         | Next.js (App Router), TypeScript, Tailwind CSS     |
-| Application API  | Next.js route handlers                             |
-| AI service       | FastAPI (Python), uv                               |
-| Monorepo         | pnpm workspaces + Turborepo                        |
-| Database         | PostgreSQL + Prisma                                |
-| Sessions / Queue | Redis + BullMQ                                     |
-| Code parsing     | Tree-sitter                                        |
-| Vector search    | Qdrant                                             |
-| Lexical search   | Elasticsearch                                      |
-| Code graph       | Neo4j                                              |
-| Object storage   | Cloudflare R2 or any S3-compatible store           |
-| Models           | Any OpenAI-compatible host for chat and embeddings |
-| CI               | GitHub Actions                                     |
-
-Parsing covers Python, JavaScript/TypeScript, Go, Rust, Java, Kotlin, Scala,
-Ruby, PHP, C/C++, Swift, Objective-C, Bash, SQL and HTML.
+| Layer | Technology |
+| --- | --- |
+| Frontend & Edge API | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS, D3 Force |
+| AI & Retrieval Service | FastAPI, Python 3.11+, `uv`, `tiktoken` |
+| Monorepo & Build | pnpm workspaces + Turborepo |
+| Relational Store | PostgreSQL 16 + Prisma ORM |
+| Cache, Sessions & Queue | Redis 7 + BullMQ (Node producer + custom Python Lua consumer) |
+| AST Code Parsing | `tree-sitter` + `tree-sitter-language-pack` (50+ extensions) |
+| Vector Search | Qdrant (cosine distance, verified keyword payload indexes) |
+| Lexical Search | Elasticsearch 8 (`code_shingles` `word_delimiter_graph` + BM25) |
+| Code Graph | Neo4j 5 (`Symbol` nodes, `CALLS` / `IMPORTS` / `CONTAINS` edges) |
+| Object Storage | Cloudflare R2 or MinIO / S3-compatible storage |
+| CI & Quality | GitHub Actions (ESLint, `tsc`, `ruff`, `pytest`, `node --test`, `next build`) |
 
 ---
 
-## Repository layout
+## Repository Layout
 
 ```text
 nexusrag/
 ├── apps/
-│   ├── web/                # Next.js app: dashboard, chat, graph pages, auth
-│   ├── worker/             # BullMQ worker: downloads archives into storage
-│   └── ai-service/         # FastAPI + queue consumer: parse, chunk, embed, index
+│   ├── web/                # Next.js app: workspace, chat, code graph, evaluations UI & API
+│   ├── worker/             # BullMQ TypeScript worker: streaming GitHub archives -> R2/S3
+│   └── ai-service/         # FastAPI + Python queue consumer: Tree-sitter, Qdrant, ES, Neo4j, evals
 ├── packages/
-│   ├── database/           # Prisma schema and client
-│   ├── redis/              # Shared Redis client
-│   ├── queue/              # Queue definitions and job shapes
-│   ├── github/             # GitHub URL validation, metadata, archive URLs
-│   ├── storage/            # S3-compatible archive storage
-│   ├── retrieval/          # Hybrid retrieval building blocks (TS side)
-│   ├── search/             # Elasticsearch lexical search
-│   ├── graph/              # Neo4j code graph
-│   ├── ui/                 # Design tokens shared with the web app
-│   ├── eslint-config/      # Shared ESLint config
-│   └── typescript-config/  # Shared tsconfig files
-├── scripts/                # Repository tooling (env:check, etc.)
-└── .github/workflows/      # CI
+│   ├── database/           # Prisma schema, migrations, shared root .env loader
+│   ├── redis/              # Shared Redis client & blocking worker options
+│   ├── queue/              # BullMQ queue names, job shapes, deterministic job IDs
+│   ├── github/             # SSRF-hardened GitHub URL & commit archive validation
+│   ├── storage/            # S3 / Cloudflare R2 / MinIO archive upload & deletion
+│   ├── retrieval/          # Hybrid retrieval, RRF, and token-budgeted context (TS)
+│   ├── search/             # Elasticsearch client & code_analyzer mapping
+│   ├── graph/              # Neo4j driver, schema constraints, impact & snapshot queries
+│   ├── ui/                 # Shared design tokens
+│   ├── eslint-config/      # Shared ESLint flat configs
+│   └── typescript-config/  # Shared tsconfig presets
+├── benchmarks/             # Reproducible evaluation reports (latest_eval.json, EVALUATION_REPORT.md)
+├── scripts/                # Environment doctor (pnpm doctor / pnpm env:check)
+├── docker-compose.yml      # Local Postgres, Redis, Qdrant, Elasticsearch, Neo4j, MinIO
+└── .github/workflows/ci.yml
 ```
 
 ---
 
-## Getting started
+## Getting Started
 
 ### 1. Prerequisites
 
-Node.js 22+, pnpm, Python 3.12+ with [uv](https://docs.astral.sh/uv/), and
-access to PostgreSQL, Redis, Qdrant, Elasticsearch, Neo4j and an S3-compatible
-store. Managed free tiers work fine for everything except Elasticsearch.
+- Node.js 22+ and `pnpm`
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
+- Docker & Docker Compose (or managed PostgreSQL, Redis, Qdrant, Elasticsearch, Neo4j, R2/S3)
 
-### 2. Install
+### 2. Start Local Infrastructure
+
+```bash
+docker compose up -d
+```
+
+This starts PostgreSQL (`5432`), Redis (`6379`), Qdrant (`6333`), Elasticsearch (`9200`), Neo4j (`7474`/`7687`), and MinIO (`9000`/`9001`, auto-creating the `nexusrag-archives` bucket).
+
+### 3. Install & Configure
 
 ```bash
 pnpm install
-pnpm ai:install      # Python dependencies for apps/ai-service
-```
-
-### 3. Configure
-
-Everything reads from a single `.env` at the repo root.
-
-```bash
+pnpm ai:install
 cp .env.example .env
 ```
 
-Each variable in `.env.example` documents where to get the value and what the
-provider-specific gotchas are. Short version:
-
-| Variable                                                     | Where it comes from                                                                       |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                                               | Aiven / Neon / Supabase connection string. Append `?sslmode=require`.                     |
-| `REDIS_URL`                                                  | Upstash / Redis Cloud. **Use `rediss://`** so TLS is selected.                            |
-| `QDRANT_URL`, `QDRANT_API_KEY`                               | Qdrant Cloud cluster URL + API key from the console.                                      |
-| `ELASTICSEARCH_URL`, `ELASTICSEARCH_API_KEY`                 | Elastic Cloud deployment URL. The key is the base64 string **only**, no `ApiKey ` prefix. |
-| `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`              | Neo4j Aura connection details. Keep the `neo4j+s://` scheme exactly as given.             |
-| `CLOUDFLARE_ACCOUNT_ID`, `R2_*` **or** `S3_*`                | Either Cloudflare R2, or MinIO / any S3-compatible provider. `S3_*` wins when set.        |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`                   | GitHub → Settings → Developer settings → OAuth Apps.                                      |
-| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`                   | Chat model. Defaults to OpenAI; any OpenAI-compatible host works.                         |
-| `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_API_KEY` | Embeddings. Falls back to the LLM host and key.                                           |
-
-### 4. Verify
+Verify every configured credential and service connection with the built-in environment doctor:
 
 ```bash
-pnpm env:check
+pnpm doctor
 ```
 
-This reports each service twice: whether the variables are present, and whether
-the service actually answers. It is read-only and safe to re-run.
-
-```text
-  PASS  postgres         configured
-  PASS  postgres         reachable (412ms)
-  FAIL  qdrant           unreachable -- ConnectError: getaddrinfo ENOTFOUND ...
-```
-
-Fix whatever it flags before going further — every later failure is easier to
-diagnose from this output.
-
-### 5. Database
+### 4. Initialize Database & Run
 
 ```bash
 pnpm db:generate
 pnpm db:migrate
-```
 
-### 6. Run
-
-```bash
-pnpm dev          # web + ingestion worker
-pnpm dev:ai       # ai-service API on :8000
-pnpm ai:worker    # ai-service queue consumer (indexing)
+pnpm dev          # Next.js web app (:3000) + TypeScript ingestion worker
+pnpm dev:ai       # FastAPI AI service (:8000)
+pnpm ai:worker    # Python indexing queue consumer
 ```
 
 ---
 
-## AI providers
+## Scripts, Testing & CI
 
-Chat and embeddings are configured separately, so each can use a different host,
-model and key. The wire format is the OpenAI one, which most hosted inference
-servers accept unchanged — so pointing at another vendor is a `.env` edit, not a
-code change.
-
-```env
-# Chat
-LLM_BASE_URL=https://your-host/v1
-LLM_MODEL=your-model
-LLM_API_KEY=your-key
-
-# Embeddings — can be a different host entirely
-EMBEDDING_BASE_URL=https://your-embed-host/v1
-EMBEDDING_API_KEY=your-embed-key
-EMBEDDING_MODEL=your-embed-model
-EMBEDDING_DIMENSIONS=768
-```
-
-`EMBEDDING_BASE_URL` falls back to `LLM_BASE_URL`; `EMBEDDING_API_KEY` falls
-back to `LLM_API_KEY` and then `OPENAI_API_KEY`. So one host and one key is
-enough for the common case.
-
-Two things to watch:
-
-- `EMBEDDING_DIMENSIONS` must match the Qdrant collection size.
-- Vectors from different embedding models live in different spaces — changing
-  `EMBEDDING_MODEL` means re-indexing every repository.
-
-Without a key, embeddings fall back to deterministic vectors. They are stable
-but carry no meaning, so retrieval quality in that mode is not real; the
-service logs a warning whenever it selects them.
+| Command | Purpose |
+| --- | --- |
+| `pnpm lint` / `pnpm check-types` | ESLint (`--max-warnings 0`) and TypeScript across all workspaces |
+| `pnpm test` | Unit tests across `@repo/github`, `@repo/retrieval`, and `web` |
+| `pnpm ai:lint` / `pnpm ai:test` | Python `ruff check` and `pytest` suite (`apps/ai-service`) |
+| `pnpm ai:eval` | Run the multi-framework RAG ablation & evaluation suite (`--write` saves reports) |
+| `pnpm test:ingestion` | Live archive streaming & Redis queue stats integration checks |
+| `pnpm doctor` | Validate `.env` and probe Postgres, Redis, S3/R2, Qdrant, ES, Neo4j, Embeddings |
+| `pnpm build` | Full Turborepo + Next.js production build |
 
 ---
 
-## Scripts
+## Security Architecture
 
-| Script                                                      | What it does                                    |
-| ----------------------------------------------------------- | ----------------------------------------------- |
-| `pnpm dev`                                                  | Web app + ingestion worker                      |
-| `pnpm dev:ai`                                               | ai-service HTTP API on :8000                    |
-| `pnpm ai:worker`                                            | ai-service queue consumer                       |
-| `pnpm build`                                                | Build every workspace                           |
-| `pnpm lint` / `pnpm check-types`                            | ESLint / TypeScript across all workspaces       |
-| `pnpm test`                                                 | Unit tests                                      |
-| `pnpm test:ingestion`                                       | Live ingestion tests (network + Redis required) |
-| `pnpm ai:test` / `pnpm ai:lint`                             | pytest / ruff for the Python service            |
-| `pnpm env:check`                                            | Validate `.env` and probe every service         |
-| `pnpm db:generate` / `db:migrate` / `db:push` / `db:studio` | Prisma tooling                                  |
-| `pnpm format`                                               | Prettier across the repo                        |
+- **CSRF Defense**: Origin validation with `Sec-Fetch-Site` and `Referer` fallbacks on all state-changing routes, paired with `SameSite=Lax`.
+- **Session & Credential Hardening**: Argon2id password hashing, 256-bit session tokens hashed with SHA-256 at rest in Redis (`httpOnly`), and timing-safe token comparisons (`crypto.timingSafeEqual` / `hmac.compare_digest`).
+- **Rate Limiting & Idempotency**: Redis fixed-window rate limits per IP and per account; `Idempotency-Key` response caching on repository ingestion.
+- **SSRF & Archive Isolation**: Strict `github.com` HTTPS-only URL parser rejecting traversal/reserved routes, streaming byte-cap enforcement (`512 MB`), and archive member path sanitization before parsing.
+- **Tenant Ownership**: `/api/ask`, `/api/graph`, `/api/repositories`, and `/api/evaluations/*` always resolve repository access from the authenticated session in PostgreSQL—never trusting caller-supplied ownership.
 
 ---
-
-## Testing
-
-- **Unit tests** — `pnpm test` runs the TypeScript suites across workspaces.
-- **Python tests** — `pnpm ai:test` runs pytest for parsing, chunking, fusion
-  and the HTTP surface.
-- **Live ingestion** — `pnpm test:ingestion` walks a real repository through the
-  whole pipeline against real Redis; it is kept separate because it needs
-  outbound network access.
-- **CI** — every push and pull request runs lint, type checks, unit tests and a
-  production build; the live-ingestion suite runs as its own job with a Redis
-  service container.
-
----
-
-## Security
-
-Implemented:
-
-- **CSRF** — every state-changing request must be same-origin (Origin, with
-  `Sec-Fetch-Site` and `Referer` as fallbacks), on top of `SameSite=Lax`.
-- **Idempotency** — `Idempotency-Key` on repository submission; a retried
-  request replays the original response instead of enqueueing twice.
-- **Rate limiting** — Redis fixed-window, per-IP and per-account on auth, plus
-  per-user on ingestion and polling.
-- **Session hardening** — 256-bit tokens, SHA-256 hashed at rest in Redis,
-  `httpOnly` + `SameSite` + `maxAge`, unguessable cookie name.
-- **Security headers** — CSP, `nosniff`, `X-Frame-Options: DENY`, HSTS,
-  `Referrer-Policy`, `Permissions-Policy`, no `X-Powered-By`.
-- **Path traversal** — archive paths are validated; absolute paths, `..`
-  segments and non-GitHub layouts are rejected.
-- **SSRF hardening** — GitHub URLs are host-allowlisted, HTTPS-only, and
-  re-validated before any outbound request is built from them.
-- **Error hygiene** — internal exceptions never reach a response body.
-- **Ownership** — the repository list for a question is resolved from the
-  database against the session, never from the request body.
-
----
-
-## Roadmap
-
-Shipped:
-
-- [x] Repository ingestion pipeline with retries and resumable stages
-- [x] Tree-sitter parsing, code-aware chunking, symbol extraction
-- [x] Embedding pipeline with Qdrant vector search
-- [x] Elasticsearch lexical search and rank fusion
-- [x] Neo4j code graph with graph and symbol-map views
-- [x] Cited RAG answers with a retrieval trace inspector
-- [x] Evaluation harness measuring latency and citations
-
-Next:
-
-- [ ] Incremental indexing on new commits
-- [ ] Branch-aware indexes
-- [ ] Dependency-impact analysis in the UI
-- [ ] Pull request review integration
-- [ ] Editor integration
-- [ ] Self-hosted model presets
-
----
-
-## Contributing
-
-NexusRAG is under active development. Contributions, ideas and bug reports are
-welcome. Run `pnpm lint`, `pnpm check-types` and `pnpm test` before opening a
-pull request.
 
 ## License
 
 MIT
-
----
-
-<p align="center"><em>Understand the codebase, not just the code.</em></p>

@@ -1,36 +1,22 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/create-next-app).
+# NexusRAG Web Application
 
-## Getting Started
+Next.js (App Router) frontend and edge-hardened API layer for NexusRAG.
 
-First, run the development server:
+## Key Capabilities
+
+- **Authentication & Sessions**: Email/password (Argon2id), GitHub OAuth with timing-safe CSRF state verification, password reset via Resend, and 256-bit SHA-256-hashed Redis sessions (`httpOnly`, `SameSite=Lax`).
+- **Security Layer**: Origin/`Sec-Fetch-Site` CSRF enforcement, Redis fixed-window per-IP and per-account rate limiting, `Idempotency-Key` replay on repository submission, strict CSP/HSTS/anti-framing headers, and bounded JSON body parsing.
+- **Repository Ingestion & Workspace**: Public GitHub URL validation (SSRF allowlist), live BullMQ queue monitoring (`/sync`), and workspace management (`/workspace`).
+- **Grounded Code Chat (`/chat`)**: Server-side `/api/ask` proxy enforcing session ownership, returning answers with `[S1]` file/line/symbol citations.
+- **Code Graph Explorer (`/graph`, `/code-graph`)**: Interactive D3 force-directed and structural symbol maps backed by Neo4j (`CALLS`, `IMPORTS`, `CONTAINS`), with SVG export and node inspector.
+- **Evaluations & Trace Inspector (`/evaluations`)**: Query volume, P95 latency, token/cost telemetry, labelled benchmark runs (`Recall@K`, `Precision@K`, `MRR`), model-judged faithfulness/relevance, and step-by-step retrieval trace drawer.
+
+## Scripts
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+pnpm --filter web dev          # Start Next.js dev server on :3000
+pnpm --filter web build        # Production build
+pnpm --filter web lint         # ESLint (--max-warnings 0)
+pnpm --filter web check-types  # Next typegen + tsc --noEmit
+pnpm --filter web test         # Unit tests (evaluations + security primitives)
 ```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load Inter, a custom Google Font.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.

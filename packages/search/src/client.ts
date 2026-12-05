@@ -80,7 +80,8 @@ export const CODE_CHUNKS_MAPPING = {
         code_analyzer: {
           type: "custom",
           tokenizer: "standard",
-          filter: ["lowercase", "asciifolding"],
+          // Run code_shingles before lowercase so camelCase boundaries exist when splitting.
+          filter: ["code_shingles", "lowercase", "asciifolding"],
         },
       },
       filter: {

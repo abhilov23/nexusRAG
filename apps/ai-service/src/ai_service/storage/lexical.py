@@ -29,7 +29,8 @@ INDEX_SETTINGS: dict[str, Any] = {
                 "code_analyzer": {
                     "type": "custom",
                     "tokenizer": "standard",
-                    "filter": ["lowercase", "asciifolding"],
+                    # Run code_shingles before lowercase to preserve camelCase boundaries.
+                    "filter": ["code_shingles", "lowercase", "asciifolding"],
                 }
             },
             "filter": {
@@ -175,6 +176,56 @@ def index_chunks(
     except Exception as error:  # noqa: BLE001
         logger.warning("lexical indexing unavailable: %s", error)
         return 0
+
+
+def search_chunks(
+    client,
+    query: str,
+    repository_ids: list[str],
+    *,
+    index: str = INDEX_NAME,
+    limit: int = 60,
+) -> list[tuple[dict[str, Any], float]]:
+    """Run a BM25 multi_match query against Elasticsearch, scoped to repositories."""
+    if not repository_ids or not query.strip():
+        return []
+
+    response = client.search(
+        index=index,
+        size=limit,
+        query={
+            "bool": {
+                "filter": [{"terms": {"repositoryId": repository_ids}}],
+                "must": [
+                    {
+                        "multi_match": {
+                            "query": query,
+                            "fields": ["symbol^3", "path^2", "imports", "content"],
+                            "type": "best_fields",
+                        }
+                    }
+                ],
+            }
+        },
+        source_includes=[
+            "repositoryId",
+            "commitSha",
+            "path",
+            "language",
+            "symbol",
+            "kind",
+            "startLine",
+            "endLine",
+            "content",
+        ],
+    )
+    hits: list[tuple[dict[str, Any], float]] = []
+    for hit in response.get("hits", {}).get("hits", []):
+        source = hit.get("_source")
+        if not source:
+            continue
+        hits.append((source, float(hit.get("_score") or 0.0)))
+    return hits
 
 
 def delete_repository(client, repository_id: str, *, index: str = INDEX_NAME) -> None:

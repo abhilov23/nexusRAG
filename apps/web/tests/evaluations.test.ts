@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  computeNdcgAtK,
   computeRetrievalMetrics,
   matchesExpectedPath,
   mean,
@@ -75,6 +76,15 @@ test("unlabelled or empty retrieval is honest", () => {
     precisionAtK: 0,
     mrr: 0,
   });
+});
+
+test("NDCG@K rewards relevant files ranked earlier", () => {
+  assert.equal(computeNdcgAtK(["src/a.ts"], [], 5), null);
+  assert.equal(computeNdcgAtK([], ["src/a.ts"], 5), 0);
+  const topHit = computeNdcgAtK(["src/a.ts", "src/b.ts"], ["src/a.ts"], 5);
+  const lateHit = computeNdcgAtK(["src/b.ts", "src/a.ts"], ["src/a.ts"], 5);
+  assert.equal(topHit, 1);
+  assert.ok(lateHit !== null && lateHit < 1 && lateHit > 0.6);
 });
 
 test("mean and percentile handle small samples", () => {

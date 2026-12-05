@@ -317,6 +317,24 @@ export async function DELETE(request: Request): Promise<NextResponse> {
       }
     }
 
+    const aiServiceUrl = process.env.AI_SERVICE_URL;
+    if (aiServiceUrl) {
+      const headers: Record<string, string> = {};
+      if (process.env.INTERNAL_API_KEY) {
+        headers.Authorization = `Bearer ${process.env.INTERNAL_API_KEY}`;
+      }
+      void fetch(`${aiServiceUrl.replace(/\/$/, "")}/repositories/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers,
+        signal: AbortSignal.timeout(5_000),
+      }).catch((error) => {
+        console.warn("[repositories] could not purge ai-service indexes", {
+          repositoryId: id,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+
     return NextResponse.json({ deleted: id });
   } catch (error) {
     console.error("repositories DELETE error:", error);

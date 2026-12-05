@@ -271,7 +271,7 @@ function TracePanel({
                   value={formatLatency(query.retrievalLatencyMs)}
                   sub={
                     retrieval
-                      ? `${retrieval.vector_hits} vec · ${retrieval.lexical_hits} lex`
+                      ? `${retrieval.vector_hits} vec · ${retrieval.lexical_hits} lex · ${retrieval.graph_hits ?? 0} graph`
                       : undefined
                   }
                 />
@@ -292,10 +292,11 @@ function TracePanel({
               <section className="rounded-2xl border border-[var(--nx-border)] p-4">
                 <SectionHeader step="01" title="Retrieval" detail={`${sources.length} chunks`} />
                 {retrieval ? (
-                  <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
                     {[
                       ["Vector", retrieval.vector_hits],
                       ["Lexical", retrieval.lexical_hits],
+                      ["Graph", retrieval.graph_hits ?? 0],
                       ["Fused", retrieval.fused],
                       ["Returned", retrieval.returned],
                     ].map(([label, value]) => (

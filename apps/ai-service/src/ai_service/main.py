@@ -7,10 +7,11 @@ data plane.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from ai_service.bullmq import BullQueue
@@ -134,11 +135,13 @@ def _retrieval_payload(outcome, chunks) -> dict[str, object]:
     return {
         "vector_hits": outcome.vector_hits,
         "lexical_hits": outcome.lexical_hits,
+        "graph_hits": outcome.graph_hits,
         "fused": outcome.fused,
         "deduped": outcome.deduped,
         "returned": len(chunks),
         "vector_ms": outcome.vector_ms,
         "lexical_ms": outcome.lexical_ms,
+        "graph_ms": outcome.graph_ms,
         "fusion_ms": outcome.fusion_ms,
         "chunks": [_chunk_payload(i + 1, chunk) for i, chunk in enumerate(chunks)],
     }
@@ -180,11 +183,13 @@ def ask(request: AskRequest) -> dict[str, object]:
             "retrieval": {
                 "vector_hits": 0,
                 "lexical_hits": 0,
+                "graph_hits": 0,
                 "fused": 0,
                 "deduped": 0,
                 "returned": 0,
                 "vector_ms": 0.0,
                 "lexical_ms": 0.0,
+                "graph_ms": 0.0,
                 "fusion_ms": 0.0,
                 "chunks": [],
             },
@@ -218,7 +223,6 @@ def ask(request: AskRequest) -> dict[str, object]:
             repository_ids=repository_ids,
             embedding=embedding,
             client=client,
-            chunks_by_repo=lexical_documents(settings, repository_ids),
             limit=request.limit,
         )
         retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
@@ -337,3 +341,60 @@ def judge(request: JudgeRequest) -> dict[str, object]:
         "rationale": result.rationale,
         "tokens": _tokens(result.prompt_tokens, result.completion_tokens),
     }
+
+
+@app.delete("/repositories/{repository_id}")
+def delete_repository_indexes(
+    repository_id: str,
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    """Best-effort cleanup of vector, lexical, and graph entries for a deleted repo."""
+    settings = get_settings()
+    if settings.internal_api_key:
+        token = (
+            authorization.removeprefix("Bearer ").strip()
+            if authorization and authorization.startswith("Bearer ")
+            else ""
+        )
+        if not token or not hmac.compare_digest(token, settings.internal_api_key):
+            raise HTTPException(status_code=401, detail="Not authenticated")
+
+    cleared = {"vectors": False, "lexical": False, "graph": False}
+    try:
+        from qdrant_client import QdrantClient
+
+        from ai_service.storage.vectors import delete_repository as delete_vectors
+
+        qdrant = QdrantClient(
+            url=settings.qdrant_url, api_key=settings.qdrant_api_key, timeout=30
+        )
+        delete_vectors(qdrant, settings.qdrant_collection, repository_id)
+        cleared["vectors"] = True
+    except Exception as error:  # noqa: BLE001
+        logger.warning("vector cleanup failed for %s: %s", repository_id, error)
+
+    if settings.elasticsearch_url:
+        try:
+            from ai_service.storage.lexical import build_client
+            from ai_service.storage.lexical import delete_repository as delete_lexical
+
+            delete_lexical(build_client(settings), repository_id)
+            cleared["lexical"] = True
+        except Exception as error:  # noqa: BLE001
+            logger.warning("lexical cleanup failed for %s: %s", repository_id, error)
+
+    if settings.neo4j_uri:
+        try:
+            from ai_service.storage.graph_store import build_driver
+            from ai_service.storage.graph_store import delete_repository as delete_graph
+
+            driver = build_driver(settings)
+            try:
+                delete_graph(driver, repository_id)
+            finally:
+                driver.close()
+            cleared["graph"] = True
+        except Exception as error:  # noqa: BLE001
+            logger.warning("graph cleanup failed for %s: %s", repository_id, error)
+
+    return {"deleted": repository_id, "cleared": cleared}

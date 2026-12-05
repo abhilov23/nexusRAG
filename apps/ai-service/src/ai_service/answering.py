@@ -73,13 +73,50 @@ class Answer:
     completion_tokens: int = 0
 
 
+_TOKEN_ENCODER = None
+_TOKEN_ENCODER_ATTEMPTED = False
+
+
+def _count_tokens(text: str) -> int:
+    global _TOKEN_ENCODER, _TOKEN_ENCODER_ATTEMPTED
+    if not _TOKEN_ENCODER_ATTEMPTED:
+        _TOKEN_ENCODER_ATTEMPTED = True
+        try:
+            import tiktoken
+
+            _TOKEN_ENCODER = tiktoken.get_encoding("cl100k_base")
+        except Exception:  # noqa: BLE001
+            _TOKEN_ENCODER = None
+    if _TOKEN_ENCODER is not None:
+        return len(_TOKEN_ENCODER.encode(text))
+    return max(1, (len(text) + 3) // 4)
+
+
 def build_prompt(
-    question: str, sources: list[Source], chunks: list[dict[str, object]]
+    question: str,
+    sources: list[Source],
+    chunks: list[dict[str, object]],
+    *,
+    max_context_tokens: int = 100_000,
 ) -> str:
-    blocks = [
-        f"{source.open_tag()}\n{chunk.get('content', '')}\n</source>"
-        for source, chunk in zip(sources, chunks, strict=True)
-    ]
+    """Build the grounded prompt while respecting the context token budget."""
+    per_chunk_ceiling = max(512, max_context_tokens // 4)
+    used = _count_tokens(question)
+    blocks: list[str] = []
+
+    for source, chunk in zip(sources, chunks, strict=True):
+        block = f"{source.open_tag()}\n{chunk.get('content', '')}\n</source>"
+        # Fast char heuristic before paying for tokenization on giant chunks.
+        if len(block) // 2 > max_context_tokens:
+            continue
+        tokens = _count_tokens(block)
+        if tokens > per_chunk_ceiling and blocks:
+            continue
+        if used + tokens > max_context_tokens and blocks:
+            break
+        used += tokens
+        blocks.append(block)
+
     return f"{question}\n\n" + "\n\n".join(blocks)
 
 

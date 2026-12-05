@@ -17,7 +17,7 @@ from ai_service.pipeline import index_repository
 from ai_service.storage.snapshots import _clean_path
 
 
-def test_settings() -> Settings:
+def _test_settings() -> Settings:
     """No API key configured, so embeddings resolve to the deterministic path."""
     return Settings(
         _env_file=None,
@@ -119,7 +119,7 @@ def test_pipeline_indexes_only_source_files():
         repository_id="repo-1",
         commit_sha="abc123",
         files=read_archive(build_archive()),
-        settings=test_settings(),
+        settings=_test_settings(),
     )
 
     assert result.files_seen == 5
@@ -153,7 +153,7 @@ def test_reindexing_replaces_rather_than_duplicates():
         repository_id="repo-1",
         commit_sha="abc123",
         files=files,
-        settings=test_settings(),
+        settings=_test_settings(),
     )
     second = index_repository(
         client=client,
@@ -161,7 +161,7 @@ def test_reindexing_replaces_rather_than_duplicates():
         repository_id="repo-1",
         commit_sha="def456",
         files=files,
-        settings=test_settings(),
+        settings=_test_settings(),
     )
 
     assert second.vectors == first.vectors
@@ -182,7 +182,7 @@ def test_deleted_code_does_not_leave_stale_vectors():
         repository_id="repo-1",
         commit_sha="abc123",
         files=read_archive(build_archive()),
-        settings=test_settings(),
+        settings=_test_settings(),
     )
 
     # A later commit that drops lib/auth.js entirely.
@@ -193,7 +193,7 @@ def test_deleted_code_does_not_leave_stale_vectors():
         repository_id="repo-1",
         commit_sha="def456",
         files=reduced,
-        settings=test_settings(),
+        settings=_test_settings(),
     )
 
     points, _ = client.scroll("code_chunks", scroll_filter=None, limit=100, with_payload=True)
@@ -228,7 +228,7 @@ def test_chunker_and_pipeline_agree_on_the_same_file():
         repository_id="repo-1",
         commit_sha="abc123",
         files=list(files.items()),
-        settings=test_settings(),
+        settings=_test_settings(),
     )
 
     expected = len(auth_chunks.chunks) + len(router_chunks.chunks)

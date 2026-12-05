@@ -51,6 +51,31 @@ jobs:
       - name: Build
         run: pnpm build
 
+  ai-service:
+    name: AI service lint, tests and evals
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --project apps/ai-service --frozen
+
+      - name: Ruff lint
+        run: uv run --project apps/ai-service ruff check apps/ai-service/src apps/ai-service/tests
+
+      - name: Pytest suite
+        run: uv run --project apps/ai-service pytest
+
+      - name: Evaluation benchmark smoke check
+        run: uv run --project apps/ai-service python -m ai_service.evals --k 10
+
   ingestion:
     name: Ingestion live tests
     runs-on: ubuntu-latest

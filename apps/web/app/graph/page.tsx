@@ -40,8 +40,28 @@ interface GraphPayload {
   available: boolean;
 }
 
-const kindToType = (kind: string): NodeType =>
-  kind === "FILE" ? "file" : kind === "CLASS" || kind === "INTERFACE" ? "service" : "function";
+const SERVICE_KINDS = new Set([
+  "CLASS",
+  "INTERFACE",
+  "MODULE",
+  "class_definition",
+  "class_declaration",
+  "interface_declaration",
+  "struct_item",
+  "impl_item",
+  "trait_item",
+  "enum_declaration",
+  "enum_item",
+  "module_declaration",
+  "type_declaration",
+]);
+
+const kindToType = (kind: string): NodeType => {
+  if (kind === "FILE" || kind === "file") return "file";
+  if (kind === "REPOSITORY") return "repository";
+  if (SERVICE_KINDS.has(kind)) return "service";
+  return "function";
+};
 
 const buildGraph = (payload: GraphPayload) => {
   const nodes = payload.nodes ?? [];

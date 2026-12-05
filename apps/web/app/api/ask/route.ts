@@ -174,11 +174,13 @@ function buildTrace(payload: JsonRecord): BuiltTrace {
     retrieval: {
       vector_hits: numberValue(retrieval?.vector_hits) ?? 0,
       lexical_hits: numberValue(retrieval?.lexical_hits) ?? 0,
+      graph_hits: numberValue(retrieval?.graph_hits) ?? 0,
       fused: numberValue(retrieval?.fused) ?? 0,
       deduped: numberValue(retrieval?.deduped) ?? 0,
       returned: numberValue(retrieval?.returned) ?? sources.length,
       vector_ms: numberValue(retrieval?.vector_ms) ?? 0,
       lexical_ms: numberValue(retrieval?.lexical_ms) ?? 0,
+      graph_ms: numberValue(retrieval?.graph_ms) ?? 0,
       fusion_ms: numberValue(retrieval?.fusion_ms) ?? 0,
       chunks: traceChunks,
     },

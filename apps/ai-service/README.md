@@ -1,99 +1,72 @@
-# AI Service
+# NexusRAG AI Service
 
-The code-understanding half of NexusRAG. It owns parsing, chunking, embeddings
-and indexing; the TypeScript side owns ingestion.
+The code-understanding, retrieval, and evaluation service for NexusRAG. It owns Tree-sitter AST parsing, code-aware chunking, embeddings, Qdrant vector indexing, Elasticsearch BM25 indexing, Neo4j symbol-graph construction, 3-way hybrid retrieval, grounded answering, and LLM-as-a-judge evaluation.
 
-```text
-GitHub ──▶ worker (TS) ──▶ BullMQ ──▶ ai-service (Python) ──▶ Qdrant
-                    │                      ▲
-                    └──▶ R2 snapshot ──────┘
+```mermaid
+flowchart LR
+    Queue["Redis BullMQ (repository-indexing)"] --> Worker["ai-service worker"]
+    Store[("R2 / S3 Archive")] --> Worker
+    Worker --> TreeSitter["Tree-sitter AST Chunker"]
+    TreeSitter --> Qdrant[("Qdrant Vectors")]
+    TreeSitter --> ES[("Elasticsearch BM25")]
+    TreeSitter --> Neo4j[("Neo4j Symbol Graph")]
+
+    Web["Next.js /api/ask"] --> FastAPI["FastAPI (:8000)"]
+    FastAPI --> Qdrant
+    FastAPI --> ES
+    FastAPI --> Neo4j
+    FastAPI --> LLM["OpenAI-compatible LLM"]
 ```
 
-## Why Python
+## Endpoints (`src/ai_service/main.py`)
 
-Tree-sitter grammars, embedding models and retrieval code are Python-first. Keeping
-them here means the ingestion orchestration stays in one TypeScript codebase and the
-AI work sits behind a clean seam.
-
-## How it talks to the rest of the app
-
-This service **consumes the same BullMQ queue** the TypeScript producer writes to.
-There is no HTTP hop on the indexing path.
-
-> **Caution:** BullMQ has no official Python client. `src/ai_service/bullmq/protocol.py`
-> reimplements the parts of its Redis wire format a worker needs (verified against
-> bullmq 5.81.5). If BullMQ changes its protocol, or we move to a different queue,
-> **that one file is the only thing to change**. Nothing outside it knows the format.
-
-The FastAPI app (`src/ai_service/main.py`) exists for health and readiness only —
-it is not a data plane.
+- `GET /health` — liveness probe (never touches external stores)
+- `GET /ready` — readiness probe reporting Redis BullMQ queue stats
+- `POST /ask` — 3-way hybrid retrieval (Qdrant + Elasticsearch + Neo4j) with RRF (`k=60`), token-budgeted context construction, and cited LLM answer generation
+- `POST /judge` — model-judged `faithfulness` and `relevance` scoring with JSON recovery
+- `DELETE /repositories/{repository_id}` — best-effort cleanup across Qdrant, Elasticsearch, and Neo4j
 
 ## Running
 
 ```bash
 # from the repo root
 pnpm ai:install     # uv sync
-pnpm ai:test        # pytest + ruff
-pnpm ai:dev         # FastAPI on :8000
-pnpm ai:worker      # queue consumer
+pnpm ai:test        # pytest
+pnpm ai:lint        # ruff check
+pnpm ai:eval        # multi-framework evaluation & ablation suite
+pnpm dev:ai         # FastAPI on :8000
+pnpm ai:worker      # BullMQ queue consumer
 ```
 
-Configuration comes from the monorepo-root `.env`; see `src/ai_service/config.py`.
-
-## Environment
-
-| Variable                                                                    | Required            | Purpose           |
-| --------------------------------------------------------------------------- | ------------------- | ----------------- |
-| `REDIS_URL`                                                                 | yes                 | BullMQ queue      |
-| `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | yes                 | Reading snapshots |
-| `QDRANT_URL`, `QDRANT_API_KEY`                                              | yes                 | Vector store      |
-| `OPENAI_API_KEY`                                                            | for real embeddings | Embeddings        |
-
-Without `OPENAI_API_KEY` the service falls back to `DeterministicEmbeddings`, which
-produces stable but **semantically meaningless** vectors. That mode exists so the
-plumbing is testable; it logs a warning and must not be used for retrieval quality.
+Configuration is loaded from the monorepo-root `.env` via `src/ai_service/config.py`.
 
 ## Layout
 
 ```text
 src/ai_service/
-├── main.py              # FastAPI: /health, /ready
-├── worker.py            # queue consumer entrypoint
-├── config.py            # settings, reads the root .env
-├── pipeline.py          # snapshot -> chunks -> vectors
+├── main.py              # FastAPI: /health, /ready, /ask, /judge, /repositories/{id}
+├── worker.py            # BullMQ queue consumer + indexing-complete callback
+├── config.py            # Pydantic settings reading root .env
+├── ai.py                # OpenAI-compatible chat + batched embeddings (+ deterministic fallback)
+├── pipeline.py          # Snapshot -> AST chunks -> Qdrant + ES + Neo4j
+├── retrieval.py         # 3-way hybrid retrieval, RRF (k=60), proximity dedup, symbol preference
+├── answering.py         # Token-budgeted prompt builder, cited answers, LLM judge
 ├── bullmq/
-│   ├── protocol.py      # the ONLY file that knows the BullMQ wire format
-│   └── consumer.py      # reserve / complete / fail with backoff
+│   ├── protocol.py      # Atomic Lua scripts for BullMQ Redis wire format
+│   └── consumer.py      # BullQueue reserve / complete / fail with exponential backoff
 ├── parsing/
-│   ├── languages.py     # extension -> grammar, path filtering
-│   └── chunker.py       # Tree-sitter code-aware splitting
-├── embedding/
-│   └── provider.py      # OpenAI + deterministic
+│   ├── languages.py     # 50+ extensions -> Tree-sitter grammars + path filtering
+│   └── chunker.py       # Code-aware AST chunking with import metadata
+├── graphing/
+│   └── core.py          # Symbol nodes and CALLS / IMPORTS / CONTAINS inference
+├── evals/
+│   ├── dataset.py       # 16-query ground-truth codebase QA benchmark
+│   ├── metrics.py       # Recall@K, Precision@K, MRR, NDCG@K, MAP@K, HitRate@K
+│   ├── frameworks.py    # IR/BEIR, RAGAS, DeepEval, and Native Judge adapters
+│   └── runner.py        # Chunking & retrieval ablation runner
 └── storage/
-    ├── snapshots.py     # stream tar.gz out of R2
-    └── vectors.py       # Qdrant upsert/delete
+    ├── snapshots.py     # Streaming tar.gz reader with path-traversal protection
+    ├── vectors.py       # Qdrant collection + keyword payload index verification
+    ├── lexical.py       # Elasticsearch code_analyzer (code_shingles) + multi_match BM25
+    └── graph_store.py   # Batched Neo4j MERGE + multi-hop symbol traversal
 ```
-
-## Chunking
-
-Chunks follow Tree-sitter structure (functions, classes, methods) rather than byte
-offsets, so each chunk keeps its symbol name and file-level imports. That metadata is
-prepended to the embedded text, which is what lets a bare fragment retrieve well for
-questions like "where is auth handled".
-
-Smoke-check it against a real codebase:
-
-```bash
-uv run python tests/smoke_real_repo.py
-```
-
-## Tests
-
-```bash
-uv run pytest              # 18 tests, no network required
-uv run python tests/smoke_real_repo.py   # chunk every file in this repo
-```
-
-`tests/protocol_check.py` is the cross-language check: it needs a live Redis and
-drives a job enqueued by the Node producer through success, retry and terminal
-failure.

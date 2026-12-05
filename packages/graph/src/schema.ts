@@ -38,7 +38,7 @@ export const GRAPH_SCHEMA_STATEMENTS = [
   "CREATE CONSTRAINT symbol_repository IF NOT EXISTS FOR (s:Symbol) REQUIRE s.repositoryId IS NOT NULL",
   "CREATE INDEX symbol_name IF NOT EXISTS FOR (s:Symbol) ON (s.name)",
   "CREATE INDEX symbol_path IF NOT EXISTS FOR (s:Symbol) ON (s.path)",
-  "CREATE INDEX file_repository IF NOT EXISTS FOR (f:File) REQUIRE (f.repositoryId, f.path) IS UNIQUE",
+  "CREATE CONSTRAINT file_identity IF NOT EXISTS FOR (f:File) REQUIRE (f.repositoryId, f.path) IS UNIQUE",
 ];
 
 export async function ensureGraphSchema(): Promise<void> {

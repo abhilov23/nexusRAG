@@ -127,6 +127,83 @@ def write_subgraph(driver, build: GraphBuild, repository_id: str) -> bool:
         return False
 
 
+def delete_repository(driver, repository_id: str) -> None:
+    """Remove every symbol node and edge belonging to a repository."""
+    try:
+        with driver.session() as session:
+            session.run(
+                "MATCH (s:Symbol {repositoryId: $repositoryId}) DETACH DELETE s",
+                repositoryId=repository_id,
+            )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("could not clear Neo4j symbols: %s", error)
+
+
+def search_related_symbols(
+    driver,
+    repository_ids: list[str],
+    seed_names: list[str],
+    *,
+    max_depth: int = 2,
+    limit: int = 40,
+) -> list[dict[str, Any]]:
+    """Find symbols matching seed identifiers and expand their 1..max_depth neighbors.
+
+    Returns rows ordered by graph proximity (depth 0 for direct symbol match,
+    then callers/callees/imports at depth 1..max_depth).
+    """
+    if not repository_ids or not seed_names:
+        return []
+
+    depth = max(1, min(int(max_depth), 3))
+    normalized = [name.lower() for name in seed_names if len(name) >= 2][:25]
+    if not normalized:
+        return []
+
+    with driver.session() as session:
+        result = session.run(
+            f"""
+            MATCH (seed:Symbol)
+            WHERE seed.repositoryId IN $repositoryIds
+              AND any(term IN $terms WHERE toLower(seed.name) CONTAINS term)
+            WITH collect(DISTINCT seed)[0..15] AS seeds
+            UNWIND seeds AS s
+            OPTIONAL MATCH p = (s)-[:RELATES*1..{depth}]-(neighbor:Symbol)
+            WHERE neighbor.repositoryId IN $repositoryIds
+            WITH s, neighbor, min(length(p)) AS hop
+            WITH collect({{
+                repositoryId: s.repositoryId,
+                key: s.key,
+                name: s.name,
+                path: s.path,
+                startLine: s.startLine,
+                depth: 0
+            }}) + collect(CASE WHEN neighbor IS NULL THEN NULL ELSE {{
+                repositoryId: neighbor.repositoryId,
+                key: neighbor.key,
+                name: neighbor.name,
+                path: neighbor.path,
+                startLine: neighbor.startLine,
+                depth: hop
+            }} END) AS raw_rows
+            UNWIND raw_rows AS row
+            WITH row WHERE row IS NOT NULL
+            RETURN row.repositoryId AS repositoryId,
+                   row.key AS key,
+                   row.name AS name,
+                   row.path AS path,
+                   row.startLine AS startLine,
+                   min(row.depth) AS depth
+            ORDER BY depth ASC, name ASC
+            LIMIT $limit
+            """,
+            repositoryIds=repository_ids,
+            terms=normalized,
+            limit=limit,
+        )
+        return [dict(record) for record in result]
+
+
 def dependents(
     driver, repository_id: str, symbol_key: str, max_depth: int = 3
 ) -> list[dict[str, Any]]:

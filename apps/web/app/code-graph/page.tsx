@@ -14,6 +14,28 @@ import { fetchGraph, type GraphEdge, type GraphNode } from "@/lib/repositories/g
  * the relationships between them. The force layout is computed from that
  * graph, so what is drawn reflects the real repository structure.
  */
+const CLASS_LIKE_KINDS = new Set([
+  "CLASS",
+  "INTERFACE",
+  "MODULE",
+  "class_definition",
+  "class_declaration",
+  "interface_declaration",
+  "struct_item",
+  "impl_item",
+  "trait_item",
+  "enum_declaration",
+  "enum_item",
+  "module_declaration",
+  "type_declaration",
+]);
+
+function classifyKind(kind: string): "file" | "class" | "function" {
+  if (kind === "FILE" || kind === "file") return "file";
+  if (CLASS_LIKE_KINDS.has(kind)) return "class";
+  return "function";
+}
+
 export default function CodeGraphPage() {
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [repositoryId, setRepositoryId] = useState<string>("");
@@ -24,8 +46,8 @@ export default function CodeGraphPage() {
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>("");
   const [showFiles, setShowFiles] = useState(true);
+  const [showClasses, setShowClasses] = useState(true);
   const [showFunctions, setShowFunctions] = useState(true);
-  const [showServices, setShowServices] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -101,13 +123,13 @@ export default function CodeGraphPage() {
 
   const visibleNodes = useMemo(
     () =>
-      positioned.filter(
-        (node) =>
-          (showFiles || node.kind !== "FILE") &&
-          (showFunctions || node.kind !== "CLASS") &&
-          (showServices || node.kind !== "FUNCTION"),
-      ),
-    [positioned, showFiles, showFunctions, showServices],
+      positioned.filter((node) => {
+        const category = classifyKind(node.kind);
+        if (category === "file") return showFiles;
+        if (category === "class") return showClasses;
+        return showFunctions;
+      }),
+    [positioned, showFiles, showClasses, showFunctions],
   );
   const visibleIds = new Set(visibleNodes.map((node) => node.key));
   const matchingIds = new Set(
@@ -180,16 +202,16 @@ export default function CodeGraphPage() {
                 {[
                   { id: "graph-show-files", label: "Files", checked: showFiles, set: setShowFiles },
                   {
-                    id: "graph-show-functions",
+                    id: "graph-show-classes",
                     label: "Classes",
-                    checked: showFunctions,
-                    set: setShowFunctions,
+                    checked: showClasses,
+                    set: setShowClasses,
                   },
                   {
-                    id: "graph-show-services",
+                    id: "graph-show-functions",
                     label: "Functions",
-                    checked: showServices,
-                    set: setShowServices,
+                    checked: showFunctions,
+                    set: setShowFunctions,
                   },
                 ].map((t) => (
                   <label
@@ -294,9 +316,9 @@ export default function CodeGraphPage() {
                       }`}
                       style={{ left: `${node.x}%`, top: `${node.y}%` }}
                     >
-                      {node.kind === "FILE" ? (
+                      {classifyKind(node.kind) === "file" ? (
                         <FileCode2 size={12} className="shrink-0" />
-                      ) : node.kind === "CLASS" ? (
+                      ) : classifyKind(node.kind) === "class" ? (
                         <Layers3 size={12} className="shrink-0" />
                       ) : (
                         <Code2 size={12} className="shrink-0" />
@@ -350,10 +372,21 @@ export default function CodeGraphPage() {
                     )
                     .slice(0, 12)
                     .map((edge) => {
-                      const other =
-                        positioned.find((n) => n.key === edge.from) ??
-                        positioned.find((n) => n.key === edge.to);
-                      const direction = edge.from === selectedNode.key ? "calls" : "called by";
+                      const outgoing = edge.from === selectedNode.key;
+                      const otherKey = outgoing ? edge.to : edge.from;
+                      const other = positioned.find((n) => n.key === otherKey);
+                      const direction =
+                        edge.type === "IMPORTS"
+                          ? outgoing
+                            ? "imports"
+                            : "imported by"
+                          : edge.type === "CONTAINS"
+                            ? outgoing
+                              ? "contains"
+                              : "contained in"
+                            : outgoing
+                              ? "calls"
+                              : "called by";
                       return (
                         <li
                           key={`${edge.from}-${edge.to}-${edge.type}`}
@@ -362,7 +395,7 @@ export default function CodeGraphPage() {
                           <span className="mr-1.5 rounded border border-[var(--nx-border)] px-1 py-0.5 font-mono text-[9.5px] text-[var(--nx-faint)]">
                             {edge.type}
                           </span>
-                          <span className="text-[var(--nx-ink)]">{other?.name}</span>{" "}
+                          <span className="text-[var(--nx-ink)]">{other?.name ?? otherKey}</span>{" "}
                           <em className="text-[var(--nx-faint)] not-italic">· {direction}</em>
                         </li>
                       );

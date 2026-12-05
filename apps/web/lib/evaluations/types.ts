@@ -28,11 +28,13 @@ export type TraceSource = {
 export type RetrievalTrace = {
   vector_hits: number;
   lexical_hits: number;
+  graph_hits?: number;
   fused: number;
   deduped: number;
   returned: number;
   vector_ms: number;
   lexical_ms: number;
+  graph_ms?: number;
   fusion_ms: number;
   chunks: TraceSource[];
 };
