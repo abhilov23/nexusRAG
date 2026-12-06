@@ -24,12 +24,7 @@ RUN pnpm install --frozen-lockfile
 COPY packages ./packages
 COPY apps/worker ./apps/worker
 
-RUN DATABASE_URL="postgresql://postgres:postgres@localhost:5432/nexusrag" pnpm db:generate && \
-    pnpm --filter @repo/github build && \
-    pnpm --filter @repo/queue build && \
-    pnpm --filter @repo/redis build && \
-    pnpm --filter @repo/storage build && \
-    pnpm --filter worker build
+RUN DATABASE_URL="postgresql://postgres:postgres@localhost:5432/nexusrag" pnpm exec turbo run build --filter=worker
 
 ENV NODE_ENV=production \
     NODE_OPTIONS="--max-old-space-size=128"
