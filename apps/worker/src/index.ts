@@ -45,8 +45,15 @@ worker.on("failed", (job, error) => {
   });
 });
 
+let lastWorkerError = "";
+let lastWorkerErrorAt = 0;
 worker.on("error", (error) => {
-  console.error("[worker] worker error:", error.message);
+  const now = Date.now();
+  if (error.message !== lastWorkerError || now - lastWorkerErrorAt > 15_000) {
+    lastWorkerError = error.message;
+    lastWorkerErrorAt = now;
+    console.error("[worker] worker error:", error.message);
+  }
 });
 
 async function shutdown(signal: string): Promise<void> {

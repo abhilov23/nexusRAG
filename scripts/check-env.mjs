@@ -1,7 +1,7 @@
 /**
  * Environment doctor.
  *
- *   pnpm doctor
+ *   pnpm env:check
  *
  * Two passes: every required variable must be present and non-placeholder, and
  * every service that is configured must actually answer. Run this after pasting
@@ -117,7 +117,7 @@ async function probe(service, fn) {
 const hasEnv = loadEnv();
 if (!hasEnv) {
   console.log("No .env found at the repo root.");
-  console.log("  cp .env.example .env    then fill it in and run: pnpm doctor\n");
+  console.log("  cp .env.example .env    then fill it in and run: pnpm env:check\n");
 }
 
 checkVars("app", ["APP_URL"]);
@@ -159,9 +159,8 @@ if (checkVars("postgres", ["DATABASE_URL"])) {
 
 if (checkVars("redis", ["REDIS_URL"])) {
   await probe("redis", async () => {
-    const { redis } = await import("@repo/redis");
-    const pong = await redis.ping();
-    if (pong !== "PONG") throw new Error(`unexpected ping: ${pong}`);
+    const { pingRedis } = await import("@repo/redis");
+    await pingRedis(5_000);
   });
 }
 
@@ -202,6 +201,7 @@ if (checkVars("qdrant", ["QDRANT_URL"])) {
     const client = new QdrantClient({
       url: process.env.QDRANT_URL,
       apiKey: process.env.QDRANT_API_KEY,
+      checkCompatibility: false,
     });
     await client.getCollections();
   });

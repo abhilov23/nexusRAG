@@ -14,12 +14,27 @@ function requireRedisUrl(): string {
   return redisUrl;
 }
 
+function attachErrorHandler(client: Redis): Redis {
+  let lastLogged = 0;
+  client.on("error", (error: Error) => {
+    const now = Date.now();
+    if (now - lastLogged > 15_000) {
+      lastLogged = now;
+      console.error("[redis] connection error:", error.message);
+    }
+  });
+  return client;
+}
+
 function getRedisClient(): Redis {
   if (redisInstance) return redisInstance;
 
-  redisInstance = new Redis(requireRedisUrl(), {
-    maxRetriesPerRequest: 3,
-  });
+  redisInstance = attachErrorHandler(
+    new Redis(requireRedisUrl(), {
+      maxRetriesPerRequest: 3,
+      retryStrategy: (times) => Math.min(times * 500, 10_000),
+    }),
+  );
   return redisInstance;
 }
 
@@ -73,9 +88,35 @@ export function createRedisConnection(options?: {
   /** Set for BullMQ workers / blocking consumers. Defaults to false. */
   blocking?: boolean;
 }): Redis {
-  return new Redis(requireRedisUrl(), {
-    maxRetriesPerRequest: options?.blocking ? null : 3,
+  return attachErrorHandler(
+    new Redis(requireRedisUrl(), {
+      maxRetriesPerRequest: options?.blocking ? null : 3,
+      retryStrategy: (times) => Math.min(times * 500, 10_000),
+    }),
+  );
+}
+
+/** One-shot liveness probe that fails fast and never hangs on retries. */
+export async function pingRedis(timeoutMs = 5_000): Promise<void> {
+  const client = new Redis(requireRedisUrl(), {
+    maxRetriesPerRequest: 0,
+    retryStrategy: () => null,
+    connectTimeout: timeoutMs,
+    lazyConnect: true,
   });
+  let lastError: Error | null = null;
+  client.on("error", (error: Error) => {
+    lastError = error;
+  });
+  try {
+    await client.connect();
+    const pong = await client.ping();
+    if (pong !== "PONG") throw new Error(`unexpected ping: ${pong}`);
+  } catch (error) {
+    throw lastError ?? error;
+  } finally {
+    client.disconnect();
+  }
 }
 
 export const redis = new Proxy({} as Redis, {

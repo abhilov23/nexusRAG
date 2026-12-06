@@ -260,7 +260,7 @@ cp .env.example .env
 Verify every configured credential and service connection with the built-in environment doctor:
 
 ```bash
-pnpm doctor
+pnpm env:check
 ```
 
 ### 4. Initialize Database & Run
@@ -316,7 +316,7 @@ flowchart LR
 | `pnpm ai:lint` / `pnpm ai:test` | Python `ruff check` and `pytest` suite (`apps/ai-service`) |
 | `pnpm ai:eval` | Run the multi-framework RAG ablation & evaluation suite (`--write` saves reports) |
 | `pnpm test:ingestion` | Live archive streaming & Redis queue stats integration checks |
-| `pnpm doctor` | Validate `.env` and probe Postgres, Redis, S3/R2, Qdrant, ES, Neo4j, Embeddings |
+| `pnpm env:check` | Validate `.env` and probe Postgres, Redis, S3/R2, Qdrant, ES, Neo4j, AI service |
 | `pnpm build` | Full Turborepo + Next.js production build |
 
 ---
