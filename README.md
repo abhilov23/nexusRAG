@@ -241,13 +241,25 @@ nexusrag/
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/)
 - Docker & Docker Compose (or managed PostgreSQL, Redis, Qdrant, Elasticsearch, Neo4j, R2/S3)
 
-### 2. Start Local Infrastructure
+### 2. Start Local Infrastructure (or Full Stack)
 
 ```bash
+# Infrastructure only (PostgreSQL, Redis, Qdrant, Elasticsearch, Neo4j, MinIO):
 docker compose up -d
+
+# Or run the entire NexusRAG stack in Docker (infra + unified app container):
+docker compose --profile full up -d --build
+
+# Or run split app containers (web + worker + ai-api + ai-worker + infra):
+docker compose --profile app up -d --build
 ```
 
-This starts PostgreSQL (`5432`), Redis (`6379`), Qdrant (`6333`), Elasticsearch (`9200`), Neo4j (`7474`/`7687`), and MinIO (`9000`/`9001`, auto-creating the `nexusrag-archives` bucket).
+You can also build and run the unified [Dockerfile](Dockerfile) standalone:
+
+```bash
+docker build -t nexusrag .
+docker run --rm -p 3000:3000 -p 8000:8000 --env-file .env -e RUN_MIGRATIONS=true nexusrag
+```
 
 ### 3. Install & Configure
 

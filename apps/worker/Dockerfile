@@ -19,8 +19,14 @@ RUN pnpm install --frozen-lockfile
 COPY packages ./packages
 COPY apps/worker ./apps/worker
 
-RUN pnpm db:generate && pnpm --filter worker build
+RUN pnpm db:generate && \
+    pnpm --filter @repo/github build && \
+    pnpm --filter @repo/queue build && \
+    pnpm --filter @repo/redis build && \
+    pnpm --filter @repo/storage build && \
+    pnpm --filter worker build
 
 ENV NODE_ENV=production
 
-CMD ["node", "apps/worker/dist/index.js"]
+# Run via tsx because @repo/database exports TypeScript source (Prisma 7 client.ts).
+CMD ["pnpm", "--filter", "worker", "start"]

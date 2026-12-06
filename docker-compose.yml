@@ -1,8 +1,58 @@
-# Local infrastructure for NexusRAG:
+# NexusRAG Docker Compose
+#
+# Infrastructure only (for local pnpm dev):
 #   docker compose up -d
 #
-# Starts PostgreSQL, Redis, Qdrant, Elasticsearch, Neo4j, and MinIO with
-# health checks matching .env.example defaults.
+# Complete stack in one unified app container + infra:
+#   docker compose --profile full up -d --build
+#
+# Complete stack with separate scaled app containers + infra:
+#   docker compose --profile app up -d --build
+
+x-app-env: &app-env
+  APP_URL: ${APP_URL:-http://localhost:3000}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-nexusrag}
+  REDIS_URL: redis://redis:6379
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+  ELASTICSEARCH_URL: http://elasticsearch:9200
+  ELASTICSEARCH_API_KEY: ${ELASTICSEARCH_API_KEY:-}
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_USERNAME: ${NEO4J_USERNAME:-neo4j}
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:-nexusrag_dev}
+  S3_ENDPOINT: http://minio:9000
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+  S3_BUCKET: ${S3_BUCKET:-nexusrag-archives}
+  S3_FORCE_PATH_STYLE: "true"
+  INTERNAL_API_KEY: ${INTERNAL_API_KEY:-nexusrag-local-internal-key}
+  GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+  GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+  GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
+  EMAIL_FROM: ${EMAIL_FROM:-NexusRAG <noreply@example.com>}
+  LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+  LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+  EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+
+x-infra-deps: &infra-deps
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  qdrant:
+    condition: service_healthy
+  elasticsearch:
+    condition: service_healthy
+  neo4j:
+    condition: service_healthy
+  minio:
+    condition: service_healthy
 
 services:
   postgres:
@@ -110,6 +160,88 @@ services:
       mc alias set local http://minio:9000 $${MINIO_ROOT_USER:-minioadmin} $${MINIO_ROOT_PASSWORD:-minioadmin} &&
       mc mb -p local/$${S3_BUCKET:-nexusrag-archives} || true;
       "
+
+  # --- Unified all-in-one container (--profile full) -------------------------
+  nexusrag:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+      - "8000:8000"
+    environment:
+      <<: *app-env
+      NEXUSRAG_ROLE: all
+      RUN_MIGRATIONS: "true"
+      AI_SERVICE_URL: http://127.0.0.1:8000
+      WEB_BASE_URL: http://127.0.0.1:3000
+    depends_on:
+      <<: *infra-deps
+
+  # --- Split multi-container app (--profile app) -----------------------------
+  ai-api:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      <<: *app-env
+      NEXUSRAG_ROLE: ai-api
+    depends_on:
+      <<: *infra-deps
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ai-worker:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      NEXUSRAG_ROLE: ai-worker
+      WEB_BASE_URL: http://web:3000
+    depends_on:
+      <<: *infra-deps
+
+  worker:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      NEXUSRAG_ROLE: worker
+    depends_on:
+      <<: *infra-deps
+
+  web:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      <<: *app-env
+      NEXUSRAG_ROLE: web
+      RUN_MIGRATIONS: "true"
+      AI_SERVICE_URL: http://ai-api:8000
+    depends_on:
+      <<: *infra-deps
+      ai-api:
+        condition: service_healthy
 
 volumes:
   postgres_data:
