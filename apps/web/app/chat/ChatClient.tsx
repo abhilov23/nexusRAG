@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCurrentUser, initials } from "@/app/hooks/useCurrentUser";
-import { loadHistory, saveHistory } from "@/lib/chat/history";
+import {
+  type ChatThread,
+  NEW_CHAT_EVENT,
+  fetchChatThread,
+  notifyHistoryChanged,
+  useChatThreads,
+} from "@/lib/chat/history";
 import Link from "next/link";
 import {
   ArrowDown,
@@ -15,6 +21,7 @@ import {
   GitBranch,
   PanelRightClose,
   PanelRightOpen,
+  Plus,
   Search,
   Sparkles,
   Terminal,
@@ -80,14 +87,6 @@ function UserInitials() {
   return <>{initials(user?.name, user?.email)}</>;
 }
 
-export type RecentThread = {
-  repoId: string;
-  repoName: string;
-  text: string;
-  at: number;
-  count: number;
-};
-
 const STARTERS = [
   "Where is authentication handled?",
   "Explain the indexing pipeline",
@@ -102,9 +101,9 @@ function ChatHome({
   onResume,
 }: {
   repoName: string;
-  recents: RecentThread[];
+  recents: ChatThread[];
   onAsk: (question: string) => void;
-  onResume: (repoId: string) => void;
+  onResume: (threadId: string) => void;
 }) {
   const { user } = useCurrentUser();
   const firstName = user?.name?.trim().split(/\s+/)[0] || user?.email?.split("@")[0] || "there";
@@ -162,18 +161,19 @@ function ChatHome({
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             {recents.map((thread) => (
               <button
-                key={`${thread.repoId}-${thread.at}`}
-                onClick={() => onResume(thread.repoId)}
+                key={thread.id}
+                onClick={() => onResume(thread.id)}
                 className="rounded-xl border border-[var(--nx-border)] bg-[var(--nx-surface)] p-3.5 text-left transition-colors hover:border-[var(--nx-border-strong)]"
               >
                 <strong className="block truncate text-[12px] font-semibold text-[var(--nx-ink)]">
-                  {thread.repoName}
+                  {thread.title}
                 </strong>
                 <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-[var(--nx-muted)]">
-                  {thread.text}
+                  {thread.repositoryName}
                 </p>
                 <small className="mt-1.5 block font-mono text-[10px] text-[var(--nx-faint)]">
-                  {messageAge(thread.at)} · {thread.count} message{thread.count === 1 ? "" : "s"}
+                  {messageAge(thread.at)} · {thread.messageCount} message
+                  {thread.messageCount === 1 ? "" : "s"}
                 </small>
               </button>
             ))}
@@ -185,8 +185,11 @@ function ChatHome({
 }
 
 export default function ChatClient() {
+  const router = useRouter();
   const searchParams = useSearchParams();
+  const requestedThreadId = searchParams.get("thread");
   const requestedRepo = searchParams.get("repo");
+  const requestedQuery = searchParams.get("q");
 
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [repositoriesLoading, setRepositoriesLoading] = useState(true);
@@ -221,44 +224,16 @@ export default function ChatClient() {
     void loadRepositories();
   }, []);
 
-  const foundRepo = repositories.find((repo) => repo.id === requestedRepo);
-  const selectedRepo = foundRepo ?? repositories[0];
-  const [conversations, setConversations] = useState<Record<string, Message[]>>({});
-  /* eslint-disable react-hooks/set-state-in-effect -- localStorage is client-only; reading it in render would desynchronise hydration. */
-  useEffect(() => {
-    const stored = loadHistory();
-    if (Object.keys(stored).length > 0) {
-      setConversations(stored);
-    }
-  }, []);
-  /* eslint-enable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    if (Object.keys(conversations).length === 0) return;
-    saveHistory(conversations);
-  }, [conversations]);
-  const messages = selectedRepo ? (conversations[selectedRepo.id] ?? []) : [];
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [threadRepoId, setThreadRepoId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const justCreatedThreadRef = useRef<string | null>(null);
 
-  const recents = useMemo(
-    () =>
-      Object.entries(conversations)
-        .flatMap(([repoId, thread]) => {
-          const lastUser = [...thread].reverse().find((m) => m.role === "user");
-          if (!lastUser) return [];
-          const repo = repositories.find((r) => r.id === repoId);
-          return [
-            {
-              repoId,
-              repoName: repo?.name ?? repoId,
-              text: lastUser.text,
-              at: lastUser.at,
-              count: thread.length,
-            },
-          ];
-        })
-        .sort((a, b) => b.at - a.at)
-        .slice(0, 6),
-    [conversations, repositories],
-  );
+  const recents = useChatThreads().slice(0, 6);
+  const targetRepoId = threadRepoId ?? requestedRepo;
+  const foundRepo = repositories.find((repo) => repo.id === targetRepoId);
+  const selectedRepo = foundRepo ?? repositories[0];
 
   const [prompt, setPrompt] = useState(() => searchParams.get("q") ?? "");
   const [traceOpen, setTraceOpen] = useState(false);
@@ -285,6 +260,85 @@ export default function ChatClient() {
   const [copyDone, setCopyDone] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  const startFreshDraft = useCallback(
+    (repoId?: string, { keepPrompt = false }: { keepPrompt?: boolean } = {}) => {
+      justCreatedThreadRef.current = null;
+      setActiveThreadId(null);
+      setThreadRepoId(repoId ?? null);
+      setMessages([]);
+      setThreadLoading(false);
+      if (!keepPrompt) {
+        setPrompt("");
+      }
+      setActiveSource(false);
+      setCitationFile("");
+      setAllChunksOpen(false);
+      const nextUrl = repoId ? `/chat?repo=${encodeURIComponent(repoId)}` : "/chat";
+      router.replace(nextUrl);
+    },
+    [router],
+  );
+
+  useEffect(() => {
+    if (requestedQuery) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- sync query links (?q=...) into prompt input on navigation
+      setPrompt(requestedQuery);
+    }
+  }, [requestedQuery]);
+
+  useEffect(() => {
+    if (!requestedThreadId) {
+      if (justCreatedThreadRef.current) {
+        justCreatedThreadRef.current = null;
+        return;
+      }
+      setActiveThreadId(null);
+      setThreadRepoId(null);
+      setMessages([]);
+      setThreadLoading(false);
+      return;
+    }
+
+    if (justCreatedThreadRef.current === requestedThreadId) {
+      justCreatedThreadRef.current = null;
+      return;
+    }
+
+    const controller = new AbortController();
+    setThreadLoading(true);
+    void fetchChatThread(requestedThreadId, controller.signal)
+      .then((detail) => {
+        if (controller.signal.aborted) return;
+        if (!detail) {
+          setActiveThreadId(null);
+          setThreadRepoId(null);
+          setMessages([]);
+          return;
+        }
+        setActiveThreadId(detail.id);
+        setThreadRepoId(detail.repositoryId);
+        setMessages(detail.messages);
+        setActiveSource(false);
+        setAllChunksOpen(false);
+        setCitationFile("");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setThreadLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [requestedThreadId]);
+
+  useEffect(() => {
+    const onNewChat = () => {
+      startFreshDraft(selectedRepo?.id);
+    };
+    window.addEventListener(NEW_CHAT_EVENT, onNewChat);
+    return () => window.removeEventListener(NEW_CHAT_EVENT, onNewChat);
+  }, [selectedRepo?.id, startFreshDraft]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length]);
@@ -308,16 +362,14 @@ export default function ChatClient() {
     const text = (override ?? prompt).trim();
     if (!text || !selectedRepo) return;
     const repoId = selectedRepo.id;
+    const threadForSend = activeThreadId;
     const now = Date.now();
     const responseId = `answer-${now}`;
-    setConversations((current) => ({
+    setMessages((current) => [
       ...current,
-      [repoId]: [
-        ...(current[repoId] ?? []),
-        { id: `${responseId}-question`, role: "user", text, at: now },
-        { id: responseId, role: "assistant", text: "", loading: true, at: now },
-      ],
-    }));
+      { id: `${responseId}-question`, role: "user", text, at: now },
+      { id: responseId, role: "assistant", text: "", loading: true, at: now },
+    ]);
     setPrompt("");
     const startedAt = performance.now();
 
@@ -326,13 +378,19 @@ export default function ChatClient() {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ question: text, repositoryIds: [repoId], limit: 10 }),
+        body: JSON.stringify({
+          question: text,
+          repositoryIds: [repoId],
+          ...(threadForSend ? { threadId: threadForSend } : {}),
+          limit: 10,
+        }),
         signal: AbortSignal.timeout(65_000),
       });
 
       const payload = (await response.json().catch(() => ({}))) as {
         answer?: string;
         grounded?: boolean;
+        threadId?: string;
         sources?: { path: string; start_line: number; end_line: number; symbol: string | null }[];
         message?: string;
       };
@@ -350,14 +408,27 @@ export default function ChatClient() {
       }
       setTraceOpen(true);
 
-      setConversations((current) => ({
-        ...current,
-        [repoId]: (current[repoId] ?? []).map((message) =>
+      setMessages((current) =>
+        current.map((message) =>
           message.id === responseId
             ? { ...message, text: answer, loading: false, at: Date.now(), sources, latencyMs }
             : message,
         ),
-      }));
+      );
+
+      if (payload.threadId) {
+        if (payload.threadId !== activeThreadId) {
+          justCreatedThreadRef.current = payload.threadId;
+          setActiveThreadId(payload.threadId);
+          setThreadRepoId(repoId);
+          window.history.replaceState(
+            {},
+            "",
+            `/chat?thread=${encodeURIComponent(payload.threadId)}`,
+          );
+        }
+        notifyHistoryChanged();
+      }
     } catch (error) {
       const reason =
         error instanceof DOMException && error.name === "TimeoutError"
@@ -367,23 +438,18 @@ export default function ChatClient() {
             : error instanceof Error
               ? error.message
               : "Something went wrong.";
-      setConversations((current) => ({
-        ...current,
-        [repoId]: (current[repoId] ?? []).map((message) =>
+      setMessages((current) =>
+        current.map((message) =>
           message.id === responseId
             ? { ...message, text: `I could not answer that. ${reason}`, loading: false }
             : message,
         ),
-      }));
+      );
     }
   };
 
   const selectRepository = (repoId: string) => {
-    const params = new URLSearchParams(window.location.search);
-    params.set("repo", repoId);
-    window.history.pushState({}, "", `${window.location.pathname}?${params.toString()}`);
-    window.dispatchEvent(new Event("popstate"));
-    setActiveSource(false);
+    startFreshDraft(repoId);
   };
 
   const copyAnswer = async (text: string) => {
@@ -449,25 +515,43 @@ export default function ChatClient() {
               <GitBranch size={11} />
               {selectedRepo.branch}
             </span>
-            <button
-              onClick={() => setTraceOpen((open) => !open)}
-              className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--nx-border)] px-2.5 text-[11.5px] text-[var(--nx-muted)] transition-colors hover:border-[var(--nx-border-strong)] hover:text-[var(--nx-ink)]"
-            >
-              {traceOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-              {traceOpen ? "Hide trace" : "Show trace"}
-              <kbd className="hidden rounded border border-[var(--nx-border)] bg-[var(--nx-raised)] px-1 font-mono text-[9px] sm:block">
-                ⌘I
-              </kbd>
-            </button>
+            <div className="ml-auto flex items-center gap-2">
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => startFreshDraft(selectedRepo.id)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--nx-border)] px-2.5 text-[11.5px] text-[var(--nx-muted)] transition-colors hover:border-[var(--nx-border-strong)] hover:text-[var(--nx-ink)]"
+                >
+                  <Plus size={14} />
+                  New chat
+                </button>
+              )}
+              <button
+                onClick={() => setTraceOpen((open) => !open)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--nx-border)] px-2.5 text-[11.5px] text-[var(--nx-muted)] transition-colors hover:border-[var(--nx-border-strong)] hover:text-[var(--nx-ink)]"
+              >
+                {traceOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                {traceOpen ? "Hide trace" : "Show trace"}
+                <kbd className="hidden rounded border border-[var(--nx-border)] bg-[var(--nx-raised)] px-1 font-mono text-[9px] sm:block">
+                  ⌘I
+                </kbd>
+              </button>
+            </div>
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto">
-            {messages.length === 0 ? (
+            {threadLoading ? (
+              <div className="grid min-h-[40vh] place-items-center text-[13px] text-[var(--nx-muted)]">
+                Loading conversation…
+              </div>
+            ) : messages.length === 0 ? (
               <ChatHome
                 repoName={selectedRepo.name}
                 recents={recents}
                 onAsk={(question) => void send(question)}
-                onResume={(repoId) => selectRepository(repoId)}
+                onResume={(threadId) =>
+                  router.push(`/chat?thread=${encodeURIComponent(threadId)}`)
+                }
               />
             ) : (
               <div className="w-full space-y-6 px-4 py-8 sm:px-6">

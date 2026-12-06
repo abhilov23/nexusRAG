@@ -2,7 +2,8 @@
   "name": "nexusRAG",
   "private": true,
   "scripts": {
-    "dev": "turbo run dev",
+    "dev": "concurrently -n app,ai-api,ai-worker -c cyan,magenta,yellow \"turbo run dev --ui=stream\" \"pnpm dev:ai\" \"pnpm ai:worker\"",
+    "dev:js": "turbo run dev",
     "dev:web": "pnpm --filter web dev",
     "dev:worker": "pnpm --filter worker dev",
     "dev:ai": "uv run --project apps/ai-service uvicorn ai_service.main:app --reload --port 8000",

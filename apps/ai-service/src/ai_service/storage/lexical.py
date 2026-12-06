@@ -96,14 +96,18 @@ def build_client(settings: Settings):
     elif username and password:
         credentials["basic_auth"] = (username, password)
 
+    # elastic_transport logs full urllib3 stack traces at WARNING on transient
+    # connection drops; surface concise errors via callers instead.
+    logging.getLogger("elastic_transport").setLevel(logging.ERROR)
+
     return Elasticsearch(
         settings.elasticsearch_url,
         **credentials,
         # Fail fast. Lexical indexing is optional, so retrying for a minute on a
         # cluster that is simply absent would stall the whole indexing job.
-        request_timeout=10,
+        request_timeout=5,
         retry_on_timeout=False,
-        max_retries=1,
+        max_retries=0,
     )
 
 

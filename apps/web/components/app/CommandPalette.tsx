@@ -113,16 +113,16 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
       });
     }
     for (const thread of recents.slice(0, 5)) {
-      const repo = repos.find((r) => r.id === thread.repoId);
-      const repoLabel = repo ? `${repo.owner} / ${repo.name}` : "";
-      if (!match(thread.title) && !match(thread.lastText)) continue;
+      if (!match(thread.title) && !match(thread.lastText) && !match(thread.repositoryName)) {
+        continue;
+      }
       list.push({
-        key: `chat-${thread.repoId}`,
+        key: `chat-${thread.id}`,
         group: "Recent chats",
         label: thread.title,
-        sub: `${repoLabel ? `${repoLabel} · ` : ""}${thread.count} message${thread.count === 1 ? "" : "s"}`,
+        sub: `${thread.repositoryName} · ${thread.messageCount} message${thread.messageCount === 1 ? "" : "s"}`,
         icon: <MessageSquareText size={15} />,
-        run: () => router.push(`/chat?repo=${encodeURIComponent(thread.repoId)}`),
+        run: () => router.push(`/chat?thread=${encodeURIComponent(thread.id)}`),
       });
     }
     for (const page of PAGES) {

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { db } from "@repo/database";
 import { aiServiceHeaders, getAiServiceUrl } from "@/lib/ai-service";
 import { getCurrentUser } from "@/lib/auth/current-user";
+import { deriveThreadTitle } from "@/lib/chat/title";
 import { computeRetrievalMetrics } from "@/lib/evaluations/metrics";
 import { requestJudge, type JudgeResult } from "@/lib/evaluations/judge";
 import type {
@@ -439,6 +440,18 @@ export async function POST(request: Request): Promise<NextResponse> {
       repositoryId = indexed.length === 1 ? indexed[0]! : null;
     }
 
+    const requestedThreadId = !run ? stringValue(body.threadId)?.trim() ?? null : null;
+    let existingThread: { id: string; title: string; repositoryId: string } | null = null;
+    if (requestedThreadId) {
+      existingThread = await db.chatThread.findFirst({
+        where: { id: requestedThreadId, userId: user.id },
+        select: { id: true, title: true, repositoryId: true },
+      });
+      if (!existingThread) {
+        return NextResponse.json({ message: "Chat thread not found" }, { status: 404 });
+      }
+    }
+
     const requestedLimit = numberValue(body.limit);
     const retrievalK = run
       ? run.retrievalK
@@ -570,6 +583,75 @@ export async function POST(request: Request): Promise<NextResponse> {
       retrievalMetrics,
     });
 
+    let threadId: string | null = existingThread?.id ?? null;
+    let threadTitle: string | null = existingThread?.title ?? null;
+    if (!run) {
+      const targetRepoId = existingThread?.repositoryId ?? repositoryId ?? indexed[0];
+      if (targetRepoId) {
+        try {
+          const compactSources = built.sources.map((s) => ({
+            path: s.path,
+            start_line: s.start_line,
+            end_line: s.end_line,
+            symbol: s.symbol,
+          }));
+          if (existingThread) {
+            const nextTitle =
+              existingThread.title === "New chat"
+                ? deriveThreadTitle(question)
+                : existingThread.title;
+            await db.$transaction([
+              db.chatMessage.createMany({
+                data: [
+                  { threadId: existingThread.id, role: "USER", content: question },
+                  {
+                    threadId: existingThread.id,
+                    role: "ASSISTANT",
+                    content: answer,
+                    sources: compactSources as unknown as object,
+                    latencyMs,
+                    queryLogId: queryId,
+                  },
+                ],
+              }),
+              db.chatThread.update({
+                where: { id: existingThread.id },
+                data: { title: nextTitle, updatedAt: new Date() },
+              }),
+            ]);
+            threadTitle = nextTitle;
+          } else {
+            const nextTitle = deriveThreadTitle(question);
+            const created = await db.chatThread.create({
+              data: {
+                userId: user.id,
+                repositoryId: targetRepoId,
+                title: nextTitle,
+                messages: {
+                  create: [
+                    { role: "USER", content: question },
+                    {
+                      role: "ASSISTANT",
+                      content: answer,
+                      sources: compactSources as unknown as object,
+                      latencyMs,
+                      queryLogId: queryId,
+                    },
+                  ],
+                },
+              },
+              select: { id: true, title: true },
+            });
+            threadId = created.id;
+            threadTitle = created.title;
+          }
+        } catch (chatPersistError) {
+          // Best-effort so an answer is still returned if persistence blips.
+          console.error("[ask] could not persist chat turn", chatPersistError);
+        }
+      }
+    }
+
     let judge: JudgeResult | null = null;
     if (run?.judgeAnswers) {
       judge = await judgeAndStore({
@@ -585,6 +667,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       {
         ...payload,
         queryId,
+        ...(threadId ? { threadId, threadTitle } : {}),
         ...(retrievalMetrics
           ? {
               evaluation: {

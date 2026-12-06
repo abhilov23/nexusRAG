@@ -18,6 +18,7 @@ model User {
     accounts OAuthAccount[]
     settings UserSettings?
     repositories Repository[]
+    chatThreads ChatThread[]
     queryLogs QueryLog[]
     evaluationRuns EvaluationRun[]
 }
@@ -120,6 +121,7 @@ model Repository {
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
 
+    chatThreads ChatThread[]
     queryLogs QueryLog[]
     evaluationRuns EvaluationRun[]
 
@@ -243,4 +245,43 @@ model EvaluationRun {
     @@index([userId, createdAt])
     @@index([repositoryId, createdAt])
     @@index([status])
+}
+
+enum ChatRole {
+    USER
+    ASSISTANT
+}
+
+/// Persistent ChatGPT-style conversation thread anchored to a repository.
+model ChatThread {
+    id     String @id @default(cuid())
+    userId String
+    user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    repositoryId String
+    repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+    title     String
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    messages ChatMessage[]
+
+    @@index([userId, updatedAt])
+    @@index([userId, repositoryId, updatedAt])
+}
+
+model ChatMessage {
+    id       String     @id @default(cuid())
+    threadId String
+    thread   ChatThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+    role       ChatRole
+    content    String
+    sources    Json?
+    latencyMs  Int?
+    queryLogId String?
+    createdAt  DateTime @default(now())
+
+    @@index([threadId, createdAt])
 }

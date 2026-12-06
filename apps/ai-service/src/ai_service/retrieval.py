@@ -252,7 +252,11 @@ def lexical_search_es(
     from ai_service.storage.lexical import build_client, search_chunks
 
     client = build_client(settings)
-    hits = search_chunks(client, query, repository_ids, limit=limit)
+    try:
+        hits = search_chunks(client, query, repository_ids, limit=limit)
+    finally:
+        if hasattr(client, "close"):
+            client.close()
     return [(_from_payload(source), score) for source, score in hits]
 
 

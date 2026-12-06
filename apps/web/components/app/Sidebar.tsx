@@ -1,7 +1,8 @@
 "use client";
 
+import { Suspense } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   Bot,
@@ -12,9 +13,10 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  Trash2,
   X,
 } from "lucide-react";
-import { useChatThreads } from "@/lib/chat/history";
+import { NEW_CHAT_EVENT, deleteChatThread, useChatThreads } from "@/lib/chat/history";
 import { Logo, NavLink } from "./brand";
 import { Avatar, Progress } from "@/components/ui/avatar";
 import { useRepositoryStats } from "@/lib/repositories/stats";
@@ -31,49 +33,74 @@ const NAV = [
   { label: "Help", href: "/help", icon: <CircleHelp size={17} /> },
 ];
 
-function Recents({
-  onNavigate,
-  repoNames,
-}: {
-  onNavigate: () => void;
-  repoNames: Record<string, string>;
-}) {
-  const threads = useChatThreads().slice(0, 5);
+function Recents({ onNavigate }: { onNavigate: () => void }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const activeThreadId = pathname === "/chat" ? searchParams.get("thread") : null;
+  const threads = useChatThreads().slice(0, 12);
   if (threads.length === 0) return null;
   return (
-    <div className="mt-7">
+    <div className="mt-7 flex min-h-0 flex-1 flex-col">
       <p className="mb-2 px-3 font-mono text-[10px] tracking-[0.22em] text-[var(--nx-faint)] uppercase">
         Recent chats
       </p>
-      <div className="flex flex-col gap-0.5">
+      <div className="flex flex-col gap-0.5 overflow-y-auto pr-0.5">
         {threads.map((thread) => {
-          const repoName = repoNames[thread.repoId];
+          const isActive = activeThreadId === thread.id;
           return (
-            <Link
-              key={thread.repoId}
-              href={`/chat?repo=${encodeURIComponent(thread.repoId)}`}
-              onClick={onNavigate}
-              title={`${repoName ? `${repoName} · ` : ""}${thread.count} message${thread.count === 1 ? "" : "s"} — last: ${thread.lastText}`}
-              className="group flex w-full min-w-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-[var(--nx-raised)]"
+            <div
+              key={thread.id}
+              className={`group flex w-full min-w-0 items-center gap-1 rounded-lg pr-1 transition-colors ${
+                isActive ? "bg-[var(--nx-raised)]" : "hover:bg-[var(--nx-raised)]"
+              }`}
             >
-              <MessageSquareText
-                size={14}
-                className="shrink-0 text-[var(--nx-faint)] transition-colors group-hover:text-[var(--nx-ink)]"
-              />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12.5px] text-[var(--nx-muted)] transition-colors group-hover:text-[var(--nx-ink)]">
-                  {thread.title}
-                </span>
-                {repoName && (
-                  <span className="block truncate font-mono text-[10px] text-[var(--nx-faint)]">
-                    {repoName}
+              <Link
+                href={`/chat?thread=${encodeURIComponent(thread.id)}`}
+                onClick={onNavigate}
+                title={`${thread.repositoryName} · ${thread.messageCount} message${thread.messageCount === 1 ? "" : "s"}`}
+                className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left"
+              >
+                <MessageSquareText
+                  size={14}
+                  className={`shrink-0 transition-colors ${
+                    isActive
+                      ? "text-[var(--nx-ink)]"
+                      : "text-[var(--nx-faint)] group-hover:text-[var(--nx-ink)]"
+                  }`}
+                />
+                <span className="min-w-0 flex-1">
+                  <span
+                    className={`block truncate text-[12.5px] transition-colors ${
+                      isActive
+                        ? "font-medium text-[var(--nx-ink)]"
+                        : "text-[var(--nx-muted)] group-hover:text-[var(--nx-ink)]"
+                    }`}
+                  >
+                    {thread.title}
                   </span>
-                )}
-              </span>
-              <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--nx-faint)]">
-                {thread.count}
-              </span>
-            </Link>
+                  <span className="block truncate font-mono text-[10px] text-[var(--nx-faint)]">
+                    {thread.repositoryName}
+                  </span>
+                </span>
+              </Link>
+              <button
+                type="button"
+                aria-label={`Delete chat ${thread.title}`}
+                onClick={async (event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const ok = await deleteChatThread(thread.id);
+                  if (ok && isActive) {
+                    window.dispatchEvent(new Event(NEW_CHAT_EVENT));
+                    router.replace("/chat");
+                  }
+                }}
+                className="grid size-6 shrink-0 place-items-center rounded-md text-[var(--nx-faint)] opacity-0 transition-opacity hover:bg-[var(--nx-surface)] hover:text-[var(--nx-bad)] group-hover:opacity-100 focus-visible:opacity-100"
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
           );
         })}
       </div>
@@ -91,11 +118,8 @@ export function Sidebar({
   onClose: () => void;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const stats = useRepositoryStats();
-  const repoNames: Record<string, string> = {};
-  for (const repo of stats.rows) {
-    repoNames[repo.id] = `${repo.owner}/${repo.name}`;
-  }
   const displayName = user?.name?.trim() || user?.email?.split("@")[0] || "Guest";
   const pct = stats.total === 0 ? 0 : Math.round((stats.ready / stats.total) * 100);
 
@@ -136,14 +160,21 @@ export function Sidebar({
           </span>
         </Link>
 
-        <Link
-          href="/chat"
-          onClick={onClose}
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            if (pathname === "/chat") {
+              window.dispatchEvent(new Event(NEW_CHAT_EVENT));
+            } else {
+              router.push("/chat");
+            }
+          }}
           className="mt-3 inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[var(--nx-signal)] px-4 text-[13px] font-semibold text-[var(--nx-signal-ink)] transition-opacity hover:opacity-85 active:scale-[0.985]"
         >
           <Plus size={15} />
           New chat
-        </Link>
+        </button>
 
         <p className="mb-2 mt-7 px-3 font-mono text-[10px] tracking-[0.22em] text-[var(--nx-faint)] uppercase">
           Navigate
@@ -161,7 +192,9 @@ export function Sidebar({
           ))}
         </nav>
 
-        <Recents onNavigate={onClose} repoNames={repoNames} />
+        <Suspense fallback={null}>
+          <Recents onNavigate={onClose} />
+        </Suspense>
 
         <div className="mt-auto space-y-3 pt-6">
           <div className="rounded-2xl border border-[var(--nx-border)] bg-[var(--nx-surface)] p-4">
