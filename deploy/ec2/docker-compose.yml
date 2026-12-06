@@ -1,16 +1,19 @@
 # NexusRAG AWS EC2 t3.small (2 vCPU / 2 GiB RAM) Production Stack
 #
-# Runs ONLY:
+# Runs:
 #   - backend (FastAPI AI service, image pulled from GHCR)
+#   - ai-worker (Python BullMQ indexing consumer, same GHCR image)
+#   - worker (TypeScript BullMQ archive downloader -> R2)
 #   - elasticsearch (single-node, 512m heap, private Docker network only)
 #   - caddy (lightweight HTTP/HTTPS reverse proxy exposing FastAPI only)
 #
 # External managed services (configured in .env):
 #   - Frontend: Vercel
+#   - PostgreSQL: Neon / Supabase (DATABASE_URL)
 #   - Vector DB: Qdrant Cloud Free (QDRANT_URL + QDRANT_API_KEY)
 #   - Graph DB: Neo4j AuraDB Free (NEO4J_URI + NEO4J_USERNAME + NEO4J_PASSWORD)
 #   - Queue/Cache: Upstash Redis (REDIS_URL)
-#   - Object Storage: Cloudflare R2 / AWS S3 (S3_*)
+#   - Object Storage: Cloudflare R2 / AWS S3 (R2_* / S3_*)
 
 name: nexusrag-ec2
 
@@ -69,8 +72,8 @@ services:
         condition: service_healthy
     networks:
       - nexusrag_internal
-    mem_limit: 500m
-    mem_reservation: 256m
+    mem_limit: 420m
+    mem_reservation: 192m
     cpus: 1.0
     stop_grace_period: 30s
     healthcheck:
@@ -79,6 +82,53 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  ai-worker:
+    image: ${BACKEND_IMAGE:-ghcr.io/your-github-username/nexusrag-ai-service:latest}
+    container_name: nexusrag-ai-worker
+    restart: unless-stopped
+    command: ["python", "-m", "ai_service.worker"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-32}
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - nexusrag_internal
+    mem_limit: 320m
+    mem_reservation: 128m
+    cpus: 0.75
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  worker:
+    image: ${WORKER_IMAGE:-ghcr.io/your-github-username/nexusrag-worker:latest}
+    container_name: nexusrag-worker
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_OPTIONS: "--max-old-space-size=128"
+    networks:
+      - nexusrag_internal
+    mem_limit: 220m
+    mem_reservation: 96m
+    cpus: 0.5
+    stop_grace_period: 30s
     logging:
       driver: json-file
       options:
