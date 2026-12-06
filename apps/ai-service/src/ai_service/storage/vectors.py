@@ -78,7 +78,7 @@ def ensure_payload_indexes(client: QdrantClient, collection: str) -> None:
     non-keyword index is dropped and recreated, and failures raise instead
     of being swallowed.
     """
-    for key in ("repositoryId", "commitSha"):
+    for key in ("repositoryId", "commitSha", "path"):
         try:
             client.create_payload_index(
                 collection_name=collection,
@@ -92,7 +92,7 @@ def ensure_payload_indexes(client: QdrantClient, collection: str) -> None:
     except Exception as error:  # noqa: BLE001
         logger.warning("could not read payload schema for %s: %s", collection, error)
         return
-    for key in ("repositoryId", "commitSha"):
+    for key in ("repositoryId", "commitSha", "path"):
         entry = schema.get(key)
         data_type = getattr(entry, "data_type", None)
         if data_type == models.PayloadSchemaType.KEYWORD:
