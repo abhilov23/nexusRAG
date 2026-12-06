@@ -316,6 +316,8 @@ flowchart LR
 2. **AI Service & Workers (`apps/ai-service/Dockerfile`, `apps/worker/Dockerfile`, or `render.yaml`)**:
    - Deploy `nexusrag-ai` (web service, health check `/health`), `nexusrag-ai-worker` (`uv run ai-service`), and `nexusrag-worker` (`node apps/worker/dist/index.js`) with the shared environment variables (`DATABASE_URL`, `REDIS_URL`, `QDRANT_*`, `ELASTICSEARCH_*`, `NEO4J_*`, `R2_*`/`S3_*`, `LLM_*`, `EMBEDDING_*`, `APP_URL`, `INTERNAL_API_KEY`).
    - When `INTERNAL_API_KEY` is set, `/ask`, `/judge`, `DELETE /repositories/{id}`, and `/api/internal/indexing-complete` all require Bearer authentication while `/health`, `/ready`, and `/api/status` remain open for platform health probes.
+3. **AWS EC2 `t3.small` (2 vCPU / 2 GiB RAM) Production Deployment**:
+   - See [deploy/ec2/README.md](deploy/ec2/README.md) for the single-EC2 stack (`FastAPI` + private `Elasticsearch` + `Caddy`) paired with Vercel, Qdrant Cloud Free, and Neo4j AuraDB Free, plus automated GitHub Actions CI/CD via [deploy-ec2.yml](.github/workflows/deploy-ec2.yml).
 
 ---
 

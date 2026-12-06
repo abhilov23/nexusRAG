@@ -95,6 +95,9 @@ class BullQueue:
         self._move_to_active = self.redis.register_script(MOVE_TO_ACTIVE)
         self._promote_delayed = self.redis.register_script(PROMOTE_DELAYED)
 
+    def close(self) -> None:
+        self.redis.close()
+
     # --- reading ------------------------------------------------------------
 
     def stats(self) -> dict[str, int]:

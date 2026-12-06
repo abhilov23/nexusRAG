@@ -1,6 +1,7 @@
 """Symbol nodes and inferred relationships, derived from chunked source."""
 
 from .core import (
+    GraphAccumulator,
     GraphBuild,
     GraphEdge,
     GraphNode,
@@ -10,6 +11,7 @@ from .core import (
 )
 
 __all__ = [
+    "GraphAccumulator",
     "GraphBuild",
     "GraphEdge",
     "GraphNode",

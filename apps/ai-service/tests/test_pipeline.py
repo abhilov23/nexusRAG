@@ -233,3 +233,33 @@ def test_chunker_and_pipeline_agree_on_the_same_file():
 
     expected = len(auth_chunks.chunks) + len(router_chunks.chunks)
     assert result.vectors == expected, f"{result.vectors} vectors vs {expected} chunks"
+
+
+def test_streaming_generator_and_graph_sink_match_batch_build():
+    from ai_service.graphing import GraphAccumulator, build_graph
+    from ai_service.pipeline import chunk_snapshot
+
+    files = read_archive(build_archive())
+    all_chunks, _ = chunk_snapshot(files)
+    expected_graph = build_graph(all_chunks, "repo-1", "abc123")
+
+    client = QdrantClient(":memory:")
+    sink = GraphAccumulator("repo-1", "abc123")
+    stream = (entry for entry in files)
+
+    result = index_repository(
+        client=client,
+        collection="code_chunks",
+        repository_id="repo-1",
+        commit_sha="abc123",
+        files=stream,
+        settings=_test_settings(),
+        batch_size=1,
+        graph_sink=sink,
+    )
+
+    assert result.chunks == len(all_chunks)
+    assert result.vectors == len(all_chunks)
+    streamed_graph = sink.build()
+    assert streamed_graph.nodes == expected_graph.nodes
+    assert streamed_graph.edges == expected_graph.edges

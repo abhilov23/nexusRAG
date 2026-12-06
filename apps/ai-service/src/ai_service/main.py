@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import logging
 import time
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -39,36 +40,69 @@ def lexical_documents(
         from ai_service.storage.lexical import build_client
 
         client = build_client(settings)
-        response = client.search(
-            index="code_chunks",
-            query={"terms": {"repositoryId": repository_ids}},
-            size=400,
-            source_includes=[
-                "repositoryId",
-                "commitSha",
-                "path",
-                "language",
-                "symbol",
-                "kind",
-                "startLine",
-                "endLine",
-                "content",
-            ],
-        )
-        grouped: dict[str, list[dict[str, object]]] = {}
-        for hit in response["hits"]["hits"]:
-            source = hit.get("_source") or {}
-            grouped.setdefault(str(source.get("repositoryId", "")), []).append(source)
-        return grouped
+        try:
+            response = client.search(
+                index="code_chunks",
+                query={"terms": {"repositoryId": repository_ids}},
+                size=400,
+                source_includes=[
+                    "repositoryId",
+                    "commitSha",
+                    "path",
+                    "language",
+                    "symbol",
+                    "kind",
+                    "startLine",
+                    "endLine",
+                    "content",
+                ],
+            )
+            grouped: dict[str, list[dict[str, object]]] = {}
+            for hit in response["hits"]["hits"]:
+                source = hit.get("_source") or {}
+                grouped.setdefault(str(source.get("repositoryId", "")), []).append(source)
+            return grouped
+        finally:
+            client.close()
     except Exception as error:  # noqa: BLE001
         logger.info("lexical documents unavailable: %s", error)
         return {}
+
+
+def _qdrant_client(settings):
+    from qdrant_client import QdrantClient
+
+    cache_key = (settings.qdrant_url, settings.qdrant_api_key)
+    cached = getattr(app.state, "qdrant_entry", None)
+    if cached is not None and cached[0] == cache_key:
+        return cached[1]
+    if cached is not None:
+        with suppress(Exception):
+            cached[1].close()
+    client = QdrantClient(
+        url=settings.qdrant_url, api_key=settings.qdrant_api_key, timeout=60
+    )
+    app.state.qdrant_entry = (cache_key, client)
+    return client
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        cached = getattr(_app.state, "qdrant_entry", None)
+        if cached is not None:
+            with suppress(Exception):
+                cached[1].close()
+            _app.state.qdrant_entry = None
 
 
 app = FastAPI(
     title="NexusRAG AI Service",
     version="0.1.0",
     description="Code parsing, chunking and embeddings for repository snapshots.",
+    lifespan=lifespan,
 )
 
 _cors_origins = get_settings().resolved_cors_origins
@@ -104,16 +138,42 @@ def health() -> dict[str, object]:
 
 @app.get("/ready")
 def ready() -> dict[str, object]:
-    """Readiness. Reports queue reachability rather than failing hard."""
+    """Readiness. Reports queue and optional external store reachability."""
     settings = get_settings()
+    stores: dict[str, str] = {}
+
+    if settings.elasticsearch_url:
+        try:
+            from ai_service.storage.lexical import build_client
+
+            es = build_client(settings)
+            try:
+                stores["elasticsearch"] = "ok" if es.ping() else "degraded"
+            finally:
+                es.close()
+        except Exception as error:  # noqa: BLE001
+            logger.warning("elasticsearch readiness check failed: %s", error)
+            stores["elasticsearch"] = "degraded"
+
+    try:
+        qdrant = _qdrant_client(settings)
+        qdrant.get_collections()
+        stores["qdrant"] = "ok"
+    except Exception as error:  # noqa: BLE001
+        logger.warning("qdrant readiness check failed: %s", error)
+        stores["qdrant"] = "degraded"
+
     try:
         queue = BullQueue(settings.redis_url, settings.ingestion_queue_name)
-        return {"status": "ready", "queue": queue.stats()}
+        try:
+            return {"status": "ready", "queue": queue.stats(), "stores": stores}
+        finally:
+            queue.close()
     except Exception as error:  # noqa: BLE001 - surfaced to the caller, not raised
         # Never echo the exception: a Redis connection error carries the host
         # and port, and this endpoint is unauthenticated.
         logger.warning("readiness check failed: %s", error)
-        return {"status": "degraded", "reason": "queue unreachable"}
+        return {"status": "degraded", "reason": "queue unreachable", "stores": stores}
 
 
 class AskRequest(BaseModel):
@@ -222,8 +282,6 @@ def ask(request: AskRequest) -> dict[str, object]:
         }
 
     try:
-        from qdrant_client import QdrantClient
-
         from ai_service.ai import embed
         from ai_service.answering import (
             NoApiKeyError,
@@ -233,9 +291,7 @@ def ask(request: AskRequest) -> dict[str, object]:
         )
         from ai_service.retrieval import hybrid_retrieve_with_stats
 
-        client = QdrantClient(
-            url=settings.qdrant_url, api_key=settings.qdrant_api_key, timeout=60
-        )
+        client = _qdrant_client(settings)
 
         embed_started = time.perf_counter()
         embedding = embed([request.question], settings)[0]
@@ -375,13 +431,9 @@ def delete_repository_indexes(repository_id: str) -> dict[str, object]:
 
     cleared = {"vectors": False, "lexical": False, "graph": False}
     try:
-        from qdrant_client import QdrantClient
-
         from ai_service.storage.vectors import delete_repository as delete_vectors
 
-        qdrant = QdrantClient(
-            url=settings.qdrant_url, api_key=settings.qdrant_api_key, timeout=30
-        )
+        qdrant = _qdrant_client(settings)
         delete_vectors(qdrant, settings.qdrant_collection, repository_id)
         cleared["vectors"] = True
     except Exception as error:  # noqa: BLE001
@@ -392,7 +444,11 @@ def delete_repository_indexes(repository_id: str) -> dict[str, object]:
             from ai_service.storage.lexical import build_client
             from ai_service.storage.lexical import delete_repository as delete_lexical
 
-            delete_lexical(build_client(settings), repository_id)
+            es = build_client(settings)
+            try:
+                delete_lexical(es, repository_id)
+            finally:
+                es.close()
             cleared["lexical"] = True
         except Exception as error:  # noqa: BLE001
             logger.warning("lexical cleanup failed for %s: %s", repository_id, error)

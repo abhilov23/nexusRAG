@@ -153,7 +153,7 @@ def language_for(path: str) -> str | None:
     return EXTENSION_LANGUAGES.get(name[dot:].lower())
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=12)
 def parser_for(language: str):
     """Return a cached Tree-sitter parser, or None if the grammar is unavailable."""
     try:

@@ -132,13 +132,16 @@ def index_chunks(
     *,
     index: str = INDEX_NAME,
     batch_size: int = 500,
+    ensure: bool = True,
+    refresh: bool = True,
 ) -> int:
     """Index chunks. Returns how many were written; 0 means degraded."""
     if not chunks:
         return 0
 
     try:
-        ensure_index(client, index)
+        if ensure:
+            ensure_index(client, index)
         written = 0
         for start in range(0, len(chunks), batch_size):
             batch = chunks[start : start + batch_size]
@@ -161,7 +164,7 @@ def index_chunks(
                         "content": chunk.content,
                     }
                 )
-            response = client.bulk(operations=operations, refresh=True)
+            response = client.bulk(operations=operations, refresh=refresh)
             if response.get("errors"):
                 # Count the failures rather than failing the whole batch: one
                 # malformed document should not abandon the repository.

@@ -63,16 +63,29 @@ def symbol_key(repository_id: str, path: str, symbol: str) -> str:
     return f"{repository_id}:{path}:{symbol}"
 
 
-def build_graph(chunks: list[Chunk], repository_id: str, commit_sha: str) -> GraphBuild:
-    """Build nodes and edges from chunked source."""
-    build = GraphBuild()
-    names: dict[str, GraphNode] = {}
+@dataclass(frozen=True)
+class _ChunkSignal:
+    symbol: str
+    imports: tuple[str, ...]
+    declarations: tuple[str, ...]
+    calls: tuple[str, ...]
 
-    for chunk in chunks:
+
+class GraphAccumulator:
+    """Incremental graph builder that discards raw chunk source as chunks stream in."""
+
+    def __init__(self, repository_id: str, commit_sha: str) -> None:
+        self._repository_id = repository_id
+        self._commit_sha = commit_sha
+        self._nodes: list[GraphNode] = []
+        self._names: dict[str, GraphNode] = {}
+        self._signals: list[_ChunkSignal] = []
+
+    def add_chunk(self, chunk: Chunk) -> None:
         node = GraphNode(
-            repository_id=repository_id,
-            commit_sha=commit_sha,
-            key=symbol_key(repository_id, chunk.path, chunk.symbol or chunk.path),
+            repository_id=self._repository_id,
+            commit_sha=self._commit_sha,
+            key=symbol_key(self._repository_id, chunk.path, chunk.symbol or chunk.path),
             name=chunk.symbol or chunk.path,
             kind=chunk.kind if chunk.symbol else "FILE",
             path=chunk.path,
@@ -80,43 +93,65 @@ def build_graph(chunks: list[Chunk], repository_id: str, commit_sha: str) -> Gra
             start_line=chunk.start_line,
             end_line=chunk.end_line,
         )
-        build.nodes.append(node)
-        names.setdefault(node.name, node)
+        self._nodes.append(node)
+        self._names.setdefault(node.name, node)
 
-    seen_edges: set[tuple[str, str, str]] = set()
-
-    def add_edge(source: GraphNode, target_name: str, kind: str) -> None:
-        target = names.get(target_name)
-        if target is None or target.key == source.key:
-            return
-        signature = (source.key, target.key, kind)
-        if signature in seen_edges:
-            return
-        seen_edges.add(signature)
-        build.edges.append(GraphEdge(source.key, target.key, kind))
-
-    for chunk in chunks:
         if not chunk.symbol:
-            continue
-        source = names.get(chunk.symbol)
-        if source is None:
-            continue
+            return
 
-        # Imported symbols are a stronger signal than a bare mention.
-        for statement in chunk.imports:
-            for name in re.findall(r"[A-Za-z_$][\w$]*", statement):
-                add_edge(source, name, "IMPORTS")
+        imported = tuple(
+            name
+            for statement in chunk.imports
+            for name in re.findall(r"[A-Za-z_$][\w$]*", statement)
+        )
+        declarations = tuple(_DECLARATION.findall(chunk.content))
+        calls = tuple(
+            called for called in set(_CALL.findall(chunk.content)) if called not in _STOPWORDS
+        )
+        if imported or declarations or calls:
+            self._signals.append(
+                _ChunkSignal(
+                    symbol=chunk.symbol,
+                    imports=imported,
+                    declarations=declarations,
+                    calls=calls,
+                )
+            )
 
-        # Declarations nested inside this chunk, e.g. methods of a class.
-        for declared in _DECLARATION.findall(chunk.content):
-            add_edge(source, declared, "CONTAINS")
+    def build(self) -> GraphBuild:
+        build = GraphBuild(nodes=list(self._nodes))
+        seen_edges: set[tuple[str, str, str]] = set()
 
-        for called in set(_CALL.findall(chunk.content)):
-            if called in _STOPWORDS:
+        def add_edge(source: GraphNode, target_name: str, kind: str) -> None:
+            target = self._names.get(target_name)
+            if target is None or target.key == source.key:
+                return
+            signature = (source.key, target.key, kind)
+            if signature in seen_edges:
+                return
+            seen_edges.add(signature)
+            build.edges.append(GraphEdge(source.key, target.key, kind))
+
+        for signal in self._signals:
+            source = self._names.get(signal.symbol)
+            if source is None:
                 continue
-            add_edge(source, called, "CALLS")
+            for name in signal.imports:
+                add_edge(source, name, "IMPORTS")
+            for declared in signal.declarations:
+                add_edge(source, declared, "CONTAINS")
+            for called in signal.calls:
+                add_edge(source, called, "CALLS")
 
-    return build
+        return build
+
+
+def build_graph(chunks: list[Chunk], repository_id: str, commit_sha: str) -> GraphBuild:
+    """Build nodes and edges from chunked source."""
+    acc = GraphAccumulator(repository_id, commit_sha)
+    for chunk in chunks:
+        acc.add_chunk(chunk)
+    return acc.build()
 
 
 def summarise(build: GraphBuild) -> dict[str, int]:

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import IO
 
 from ai_service.config import Settings
+from ai_service.parsing.languages import is_ignored_path, language_for
 
 
 @dataclass(frozen=True)
@@ -37,12 +38,18 @@ def _client(settings: Settings):
 
 
 def iter_archive_files(
-    settings: Settings, key: str, *, max_file_bytes: int | None = None
+    settings: Settings,
+    key: str,
+    *,
+    max_file_bytes: int | None = None,
+    source_only: bool = True,
 ) -> Iterator[SourceFile]:
     """Stream a .tar.gz from R2, yielding each regular file once.
 
     `max_file_bytes` skips individual oversized files rather than aborting: one
     pathological blob should not stop a repository from being indexed.
+    When `source_only` is True, ignored paths and unsupported languages are
+    skipped before allocating buffers for file contents.
     """
     limit = max_file_bytes or settings.max_file_bytes
     client = _client(settings)
@@ -56,12 +63,14 @@ def iter_archive_files(
             if member.size > limit:
                 continue
 
-            handle = archive.extractfile(member)
-            if handle is None:
-                continue
-
             path = _clean_path(member.name)
             if path is None:
+                continue
+            if source_only and (is_ignored_path(path) or language_for(path) is None):
+                continue
+
+            handle = archive.extractfile(member)
+            if handle is None:
                 continue
 
             data = handle.read()

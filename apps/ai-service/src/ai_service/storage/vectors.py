@@ -131,6 +131,7 @@ def index_chunks(
     chunks: list[Chunk],
     settings: Settings | None = None,
     batch_size: int = 64,
+    ensure: bool = True,
 ) -> int:
     """Embed and upsert chunks. Returns how many were written.
 
@@ -141,7 +142,8 @@ def index_chunks(
     if not chunks or settings is None:
         return 0
 
-    ensure_collection(client, collection, settings.embedding_dimensions)
+    if ensure:
+        ensure_collection(client, collection, settings.embedding_dimensions)
 
     written = 0
     for start in range(0, len(chunks), batch_size):
