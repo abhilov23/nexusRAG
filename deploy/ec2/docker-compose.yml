@@ -108,6 +108,8 @@ services:
     mem_reservation: 128m
     cpus: 0.75
     stop_grace_period: 45s
+    healthcheck:
+      disable: true
     logging:
       driver: json-file
       options:
