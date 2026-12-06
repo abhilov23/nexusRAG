@@ -8,8 +8,8 @@ Production deployment architecture for running NexusRAG's **FastAPI AI backend**
 flowchart LR
     Client["Developer Browser"] --> Vercel["Next.js Web + API (Vercel)"]
     Vercel -->|HTTPS + INTERNAL_API_KEY| Caddy["Caddy TLS Proxy :80/:443 (EC2)"]
-    Caddy -->|Private Docker Network| Backend["FastAPI Backend :8000 (EC2, 550m cap)"]
-    Backend -->|Internal HTTP :9200| ES["Elasticsearch 8.15 (EC2, 900m cap / 512m heap)"]
+    Caddy -->|Private Docker Network| Backend["FastAPI Backend :8000 (EC2, 500m cap)"]
+    Backend -->|Internal HTTP :9200| ES["Elasticsearch 8.15 (EC2, 1024m cap / 512m heap)"]
     Backend -->|HTTPS :6333 + API Key| Qdrant["Qdrant Cloud Free"]
     Backend -->|Bolt TLS :7687| Neo4j["Neo4j AuraDB Free"]
     Vercel -->|TLS| Redis["Upstash Redis (Queue)"]
@@ -22,10 +22,10 @@ flowchart LR
 | Component | Container `mem_limit` | Notes |
 | --- | --- | --- |
 | Ubuntu 24.04 + Docker Engine | — | ~280–350 MiB host footprint |
-| `elasticsearch` (`8.15.3`) | `900m` | `ES_JAVA_OPTS=-Xms512m -Xmx512m`, single-node, ML & security disabled |
-| `backend` (FastAPI / Uvicorn) | `550m` | 1 Uvicorn worker, `--limit-concurrency 16`, `MALLOC_ARENA_MAX=2` |
-| `caddy` (`2-alpine`) | `64m` | Reverse proxy + automatic TLS; zero Elasticsearch exposure |
-| **Total container ceiling** | **1,514 MiB** | Leaves ~534 MiB headroom; 2 GiB swap recommended below |
+| `elasticsearch` (`8.15.3`) | `1024m` | `ES_JAVA_OPTS=-Xms512m -Xmx512m`, single-node, ML & security disabled |
+| `backend` (FastAPI / Uvicorn) | `500m` | 1 Uvicorn worker, `--limit-concurrency 16`, `MALLOC_ARENA_MAX=2` |
+| `caddy` (`2-alpine`) | `96m` | Reverse proxy + automatic TLS; zero Elasticsearch exposure |
+| **Total container ceiling** | **1,620 MiB** | Leaves ~428 MiB headroom; 2 GiB swap recommended below |
 
 ---
 
@@ -119,7 +119,7 @@ Elasticsearch is pre-configured in [docker-compose.yml](./docker-compose.yml):
 - `discovery.type=single-node`
 - `ES_JAVA_OPTS=-Xms512m -Xmx512m -XX:+ExitOnOutOfMemoryError`
 - `xpack.security.enabled=false`, `xpack.ml.enabled=false`, `xpack.monitoring.collection.enabled=false`
-- `mem_limit: 900m`, persistent volume `es_data`
+- `mem_limit: 1024m`, persistent volume `es_data`
 - Internal DNS only: `ELASTICSEARCH_URL=http://elasticsearch:9200` (no `ports:` binding on the host).
 
 ### Vercel Frontend Connection

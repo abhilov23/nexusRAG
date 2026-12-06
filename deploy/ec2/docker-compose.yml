@@ -35,7 +35,7 @@ services:
       - es_data:/usr/share/elasticsearch/data
     networks:
       - nexusrag_internal
-    mem_limit: 900m
+    mem_limit: 1024m
     mem_reservation: 768m
     cpus: 1.0
     stop_grace_period: 30s
@@ -69,8 +69,7 @@ services:
         condition: service_healthy
     networks:
       - nexusrag_internal
-    init: true
-    mem_limit: 550m
+    mem_limit: 500m
     mem_reservation: 256m
     cpus: 1.0
     stop_grace_period: 30s
@@ -104,7 +103,7 @@ services:
         condition: service_healthy
     networks:
       - nexusrag_internal
-    mem_limit: 64m
+    mem_limit: 96m
     cpus: 0.25
     stop_grace_period: 15s
     healthcheck:
