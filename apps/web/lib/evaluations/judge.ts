@@ -5,7 +5,7 @@
  * by route handlers, which enforce ownership before calling it.
  */
 
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
+import { aiServiceHeaders, getAiServiceUrl } from "@/lib/ai-service";
 
 export type JudgeResult = {
   faithfulness: number;
@@ -34,9 +34,9 @@ export async function requestJudge(input: {
 }): Promise<JudgeResult> {
   let response: Response;
   try {
-    response = await fetch(`${AI_SERVICE_URL}/judge`, {
+    response = await fetch(`${getAiServiceUrl()}/judge`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: aiServiceHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(input),
       signal: AbortSignal.timeout(60_000),
     });

@@ -51,7 +51,8 @@ from ai_service.retrieval import (
     vector_search,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[5]
+_PARENTS = Path(__file__).resolve().parents
+REPO_ROOT = _PARENTS[5] if len(_PARENTS) > 5 else _PARENTS[-1]
 SKIP_DIRS = {
     "node_modules",
     ".git",

@@ -42,7 +42,7 @@ export async function GET(request: Request) {
     path: "/",
   });
 
-  const appUrl = process.env.APP_URL || "http://localhost:3000";
+  const appUrl = (process.env.APP_URL || "http://localhost:3000").trim().replace(/\/+$/, "");
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: `${appUrl}/api/auth/github/callback`,

@@ -121,6 +121,22 @@ if (!hasEnv) {
 }
 
 checkVars("app", ["APP_URL"]);
+checkVars("internal auth", ["INTERNAL_API_KEY"]);
+
+const aiServiceConfigured = checkVars("ai service", ["AI_SERVICE_URL"], {
+  anyOf: ["AI_SERVICE_URL", "BACKEND_URL"],
+});
+if (aiServiceConfigured) {
+  await probe("ai service", async () => {
+    const baseUrl = (process.env.AI_SERVICE_URL || process.env.BACKEND_URL || "")
+      .trim()
+      .replace(/\/+$/, "");
+    const response = await fetch(`${baseUrl}/health`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  });
+}
 
 if (checkVars("postgres", ["DATABASE_URL"])) {
   await probe("postgres", async () => {

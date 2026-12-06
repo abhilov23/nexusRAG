@@ -101,3 +101,37 @@ def test_partial_minio_config_is_rejected_not_silently_r2():
 
     with pytest.raises(RuntimeError, match="S3_SECRET_KEY"):
         settings.require_storage()
+
+
+def test_resolved_web_base_url_falls_back_to_app_url():
+    from_app = Settings(_env_file=None, APP_URL="https://nexusrag.vercel.app/")
+    assert from_app.resolved_web_base_url == "https://nexusrag.vercel.app"
+
+    explicit = Settings(
+        _env_file=None,
+        APP_URL="https://nexusrag.vercel.app",
+        WEB_BASE_URL="https://internal.example.com/",
+    )
+    assert explicit.resolved_web_base_url == "https://internal.example.com"
+
+
+def test_internal_auth_dependency_protects_routes(monkeypatch):
+    from fastapi import HTTPException
+
+    from ai_service.main import require_internal_auth
+
+    monkeypatch.setenv("INTERNAL_API_KEY", "top-secret-key")
+    from ai_service.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(HTTPException) as exc:
+            require_internal_auth(None)
+        assert exc.value.status_code == 401
+
+        with pytest.raises(HTTPException):
+            require_internal_auth("Bearer wrong-key")
+
+        require_internal_auth("Bearer top-secret-key")
+    finally:
+        get_settings.cache_clear()

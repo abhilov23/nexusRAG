@@ -158,10 +158,14 @@ export async function GET(request: NextRequest) {
 
     cookieStore.set(SESSION_COOKIE, sessionId, SESSION_COOKIE_OPTIONS);
 
-    return NextResponse.redirect(new URL("/workspace", request.url));
+    const appUrl = process.env.APP_URL?.trim().replace(/\/+$/, "");
+    const redirectBase = appUrl || request.url;
+
+    return NextResponse.redirect(new URL("/workspace", redirectBase));
   } catch (error) {
     console.error("GitHub OAuth error:", error);
 
-    return NextResponse.redirect(new URL("/login?error=github_oauth", request.url));
+    const appUrl = process.env.APP_URL?.trim().replace(/\/+$/, "");
+    return NextResponse.redirect(new URL("/login?error=github_oauth", appUrl || request.url));
   }
 }

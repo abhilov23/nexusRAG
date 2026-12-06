@@ -52,7 +52,8 @@ export function checkCsrf(request: CsrfCheckable): string | null {
     return null;
   }
 
-  const host = request.headers.get("host");
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || null;
+  const host = forwardedHost ?? request.headers.get("host");
 
   const origin = request.headers.get("origin");
   if (origin) {

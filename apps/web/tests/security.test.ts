@@ -51,6 +51,20 @@ test("same-origin writes pass", () => {
   assert.equal(checkCsrf(req({ method: "PATCH", ...sameOrigin })), null);
 });
 
+test("same-origin writes pass behind reverse proxies via X-Forwarded-Host", () => {
+  assert.equal(
+    checkCsrf(
+      req({
+        method: "POST",
+        host: "127.0.0.1:3000",
+        "x-forwarded-host": "nexusrag.example.com",
+        origin: "https://nexusrag.example.com",
+      }),
+    ),
+    null,
+  );
+});
+
 test("cross-origin writes are rejected", () => {
   const bad = checkCsrf(req({ method: "POST", host: HOST, origin: "https://evil.example" }));
   assert.ok(bad, "expected rejection");

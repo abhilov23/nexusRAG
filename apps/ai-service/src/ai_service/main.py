@@ -11,7 +11,8 @@ import hmac
 import logging
 import time
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from ai_service.bullmq import BullQueue
@@ -69,6 +70,30 @@ app = FastAPI(
     version="0.1.0",
     description="Code parsing, chunking and embeddings for repository snapshots.",
 )
+
+_cors_origins = get_settings().resolved_cors_origins
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+
+def require_internal_auth(authorization: str | None = Header(default=None)) -> None:
+    """Protect mutating/LLM endpoints when INTERNAL_API_KEY is configured."""
+    secret = get_settings().internal_api_key
+    if not secret:
+        return
+    token = (
+        authorization.removeprefix("Bearer ").strip()
+        if authorization and authorization.startswith("Bearer ")
+        else ""
+    )
+    if not token or not hmac.compare_digest(token, secret):
+        raise HTTPException(status_code=401, detail="Not authenticated")
 
 
 @app.get("/health")
@@ -155,7 +180,7 @@ def _tokens(prompt_tokens: int, completion_tokens: int) -> dict[str, int]:
     }
 
 
-@app.post("/ask")
+@app.post("/ask", dependencies=[Depends(require_internal_auth)])
 def ask(request: AskRequest) -> dict[str, object]:
     """Answer a question about indexed repositories.
 
@@ -307,7 +332,7 @@ def ask(request: AskRequest) -> dict[str, object]:
         raise HTTPException(status_code=500, detail="Could not answer that question") from exc
 
 
-@app.post("/judge")
+@app.post("/judge", dependencies=[Depends(require_internal_auth)])
 def judge(request: JudgeRequest) -> dict[str, object]:
     """Score an answer's faithfulness and relevance with the configured model.
 
@@ -343,21 +368,10 @@ def judge(request: JudgeRequest) -> dict[str, object]:
     }
 
 
-@app.delete("/repositories/{repository_id}")
-def delete_repository_indexes(
-    repository_id: str,
-    authorization: str | None = Header(default=None),
-) -> dict[str, object]:
+@app.delete("/repositories/{repository_id}", dependencies=[Depends(require_internal_auth)])
+def delete_repository_indexes(repository_id: str) -> dict[str, object]:
     """Best-effort cleanup of vector, lexical, and graph entries for a deleted repo."""
     settings = get_settings()
-    if settings.internal_api_key:
-        token = (
-            authorization.removeprefix("Bearer ").strip()
-            if authorization and authorization.startswith("Bearer ")
-            else ""
-        )
-        if not token or not hmac.compare_digest(token, settings.internal_api_key):
-            raise HTTPException(status_code=401, detail="Not authenticated")
 
     cleared = {"vectors": False, "lexical": False, "graph": False}
     try:

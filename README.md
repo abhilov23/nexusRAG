@@ -276,6 +276,37 @@ pnpm ai:worker    # Python indexing queue consumer
 
 ---
 
+## Deploying Online
+
+NexusRAG is structured for split cloud deployment (for example, **Vercel** for Next.js + **Render / Railway / Fly.io** for the Python AI service and workers, or all four services via [render.yaml](render.yaml) and Docker).
+
+```mermaid
+flowchart LR
+    Users["Developers"] --> Web["nexusrag-web (Vercel / Docker)\nAPP_URL=https://app.example.com"]
+    Web -->|"AI_SERVICE_URL + Bearer INTERNAL_API_KEY"| AI["nexusrag-ai (Render / Railway)\nPOST /ask, /judge"]
+    Web --> PG[("Managed PostgreSQL\n(Neon / Supabase / Aiven)")]
+    Web --> Redis[("Managed Redis\n(Upstash rediss://)")]
+    Redis --> TSWorker["nexusrag-worker (Docker)"]
+    Redis --> PyWorker["nexusrag-ai-worker (Docker)"]
+    TSWorker --> R2[("Cloudflare R2 / S3")]
+    PyWorker --> R2
+    PyWorker --> Stores[("Qdrant Cloud + Elastic + Neo4j Aura")]
+    PyWorker -->|"APP_URL + Bearer INTERNAL_API_KEY"| Web
+```
+
+### Required Production Wiring
+
+1. **Web (`apps/web` — Vercel or `apps/web/Dockerfile`)**:
+   - Set `APP_URL=https://your-web-domain.com` (and update your GitHub OAuth callback URL to `${APP_URL}/api/auth/github/callback`).
+   - Set `AI_SERVICE_URL=https://your-ai-service-domain.com` (trailing slashes are normalized; `BACKEND_URL` is also accepted).
+   - Set `INTERNAL_API_KEY` (generate a 256-bit hex secret) so all Next.js ↔ AI-service calls carry `Authorization: Bearer <INTERNAL_API_KEY>`.
+   - Run `pnpm db:deploy` once against production PostgreSQL to apply Prisma migrations.
+2. **AI Service & Workers (`apps/ai-service/Dockerfile`, `apps/worker/Dockerfile`, or `render.yaml`)**:
+   - Deploy `nexusrag-ai` (web service, health check `/health`), `nexusrag-ai-worker` (`uv run ai-service`), and `nexusrag-worker` (`node apps/worker/dist/index.js`) with the shared environment variables (`DATABASE_URL`, `REDIS_URL`, `QDRANT_*`, `ELASTICSEARCH_*`, `NEO4J_*`, `R2_*`/`S3_*`, `LLM_*`, `EMBEDDING_*`, `APP_URL`, `INTERNAL_API_KEY`).
+   - When `INTERNAL_API_KEY` is set, `/ask`, `/judge`, `DELETE /repositories/{id}`, and `/api/internal/indexing-complete` all require Bearer authentication while `/health`, `/ready`, and `/api/status` remain open for platform health probes.
+
+---
+
 ## Scripts, Testing & CI
 
 | Command | Purpose |

@@ -10,7 +10,8 @@ function getResendClient() {
 
 export async function sendPasswordResetEmail(email: string, token: string) {
   const resend = getResendClient();
-  const resetUrl = `${process.env.APP_URL}/reset-password?token=${encodeURIComponent(token)}`;
+  const appUrl = (process.env.APP_URL || "http://localhost:3000").trim().replace(/\/+$/, "");
+  const resetUrl = `${appUrl}/reset-password?token=${encodeURIComponent(token)}`;
 
   await resend.emails.send({
     from: process.env.EMAIL_FROM!,

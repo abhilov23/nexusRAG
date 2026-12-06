@@ -108,7 +108,7 @@ def report_completion(settings, *, repository_id: str, commit_sha: str, ok: bool
         "error": error,
     }
     request = urllib.request.Request(
-        f"{settings.web_base_url.rstrip('/')}/api/internal/indexing-complete",
+        f"{settings.resolved_web_base_url}/api/internal/indexing-complete",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {secret}"},
         method="POST",

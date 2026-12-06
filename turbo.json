@@ -5,6 +5,7 @@
   "globalEnv": [
     "AI_SERVICE_URL",
     "APP_URL",
+    "BACKEND_URL",
     "CLOUDFLARE_ACCOUNT_ID",
     "DATABASE_URL",
     "ELASTICSEARCH_API_KEY",
@@ -22,17 +23,23 @@
     "GITHUB_CLIENT_ID",
     "GITHUB_CLIENT_SECRET",
     "GITHUB_TOKEN",
+    "INDEXING_QUEUE_NAME",
+    "INGESTION_QUEUE_NAME",
     "INTERNAL_API_KEY",
     "LLM_API_KEY",
     "LLM_BASE_URL",
+    "LLM_INPUT_COST_PER_1M",
     "LLM_MODEL",
+    "LLM_OUTPUT_COST_PER_1M",
     "NEO4J_ENCRYPTED",
     "NEO4J_PASSWORD",
     "NEO4J_URI",
     "NEO4J_USERNAME",
     "NEXT_RUNTIME",
+    "NEXT_STANDALONE",
     "NODE_ENV",
     "OPENAI_API_KEY",
+    "QDRANT_API_KEY",
     "QDRANT_URL",
     "R2_ACCESS_KEY_ID",
     "R2_BUCKET_NAME",
@@ -44,7 +51,8 @@
     "S3_ENDPOINT",
     "S3_FORCE_PATH_STYLE",
     "S3_REGION",
-    "S3_SECRET_KEY"
+    "S3_SECRET_KEY",
+    "WEB_BASE_URL"
   ],
   "tasks": {
     "build": {

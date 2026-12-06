@@ -21,6 +21,7 @@
     "doctor": "tsx scripts/check-env.mjs",
     "db:generate": "pnpm --filter database db:generate",
     "db:migrate": "pnpm --filter database db:migrate",
+    "db:deploy": "pnpm --filter database db:deploy",
     "db:push": "pnpm --filter database db:push",
     "db:studio": "pnpm --filter database db:studio",
     "format": "prettier --write \"**/*.{ts,tsx,js,mjs,json,md,css,yml,yaml}\""

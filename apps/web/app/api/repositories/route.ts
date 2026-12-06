@@ -10,6 +10,7 @@ import {
 } from "@repo/github";
 import { getRepositoryIngestionQueue, repositoryIngestionJobId } from "@repo/queue";
 import { deleteArchive } from "@repo/storage";
+import { aiServiceHeaders, getAiServiceUrl } from "@/lib/ai-service";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { readJsonBody } from "@/lib/security/body";
 import { rejectCrossOrigin } from "@/lib/security/csrf";
@@ -317,15 +318,10 @@ export async function DELETE(request: Request): Promise<NextResponse> {
       }
     }
 
-    const aiServiceUrl = process.env.AI_SERVICE_URL;
-    if (aiServiceUrl) {
-      const headers: Record<string, string> = {};
-      if (process.env.INTERNAL_API_KEY) {
-        headers.Authorization = `Bearer ${process.env.INTERNAL_API_KEY}`;
-      }
-      void fetch(`${aiServiceUrl.replace(/\/$/, "")}/repositories/${encodeURIComponent(id)}`, {
+    if (process.env.AI_SERVICE_URL || process.env.BACKEND_URL) {
+      void fetch(`${getAiServiceUrl()}/repositories/${encodeURIComponent(id)}`, {
         method: "DELETE",
-        headers,
+        headers: aiServiceHeaders(),
         signal: AbortSignal.timeout(5_000),
       }).catch((error) => {
         console.warn("[repositories] could not purge ai-service indexes", {

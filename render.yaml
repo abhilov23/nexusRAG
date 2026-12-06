@@ -1,0 +1,101 @@
+# Render Blueprint for deploying NexusRAG online.
+# Connect your GitHub repository on Render and fill in the secret values in
+# the `nexusrag-shared` environment group (or deploy `apps/web` to Vercel and
+# use Render for `nexusrag-ai`, `nexusrag-ai-worker`, and `nexusrag-worker`).
+
+services:
+  - type: web
+    name: nexusrag-ai
+    runtime: docker
+    dockerfilePath: ./apps/ai-service/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - fromGroup: nexusrag-shared
+
+  - type: worker
+    name: nexusrag-ai-worker
+    runtime: docker
+    dockerfilePath: ./apps/ai-service/Dockerfile
+    dockerContext: .
+    dockerCommand: uv run ai-service
+    envVars:
+      - fromGroup: nexusrag-shared
+
+  - type: worker
+    name: nexusrag-worker
+    runtime: docker
+    dockerfilePath: ./apps/worker/Dockerfile
+    dockerContext: .
+    envVars:
+      - fromGroup: nexusrag-shared
+
+  - type: web
+    name: nexusrag-web
+    runtime: docker
+    dockerfilePath: ./apps/web/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/status
+    envVars:
+      - fromGroup: nexusrag-shared
+      - key: AI_SERVICE_URL
+        fromService:
+          type: web
+          name: nexusrag-ai
+          property: url
+
+envVarGroups:
+  - name: nexusrag-shared
+    envVars:
+      - key: APP_URL
+        sync: false
+      - key: AI_SERVICE_URL
+        sync: false
+      - key: INTERNAL_API_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: ELASTICSEARCH_URL
+        sync: false
+      - key: ELASTICSEARCH_API_KEY
+        sync: false
+      - key: NEO4J_URI
+        sync: false
+      - key: NEO4J_USERNAME
+        sync: false
+      - key: NEO4J_PASSWORD
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.openai.com/v1
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      - key: LLM_API_KEY
+        sync: false
+      - key: EMBEDDING_MODEL
+        value: text-embedding-3-small
+      - key: EMBEDDING_DIMENSIONS
+        value: "1536"

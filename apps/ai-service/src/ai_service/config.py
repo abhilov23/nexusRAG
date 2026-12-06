@@ -13,7 +13,8 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+_PARENTS = Path(__file__).resolve().parents
+REPO_ROOT = _PARENTS[4] if len(_PARENTS) > 4 else _PARENTS[-1]
 
 
 class Settings(BaseSettings):
@@ -97,13 +98,28 @@ class Settings(BaseSettings):
     max_file_bytes: int = Field(default=2 * 1024 * 1024, alias="MAX_FILE_BYTES")
     max_archive_bytes: int = Field(default=512 * 1024 * 1024, alias="MAX_ARCHIVE_BYTES")
 
-    # --- Indexing completion callback ------------------------------------------
+    # --- Indexing completion callback & service-to-service auth -----------------
     # The web app marks a repository INDEXING once its archive is stored; this
     # worker reports back when vectors are actually written (or terminally
     # failed) so READY always means searchable. Bearer-shared secret, never a
-    # session cookie.
+    # session cookie. Also protects /ask, /judge and DELETE /repositories/{id}.
     internal_api_key: str | None = Field(default=None, alias="INTERNAL_API_KEY")
-    web_base_url: str = Field(default="http://localhost:3000", alias="WEB_BASE_URL")
+    web_base_url: str | None = Field(default=None, alias="WEB_BASE_URL")
+    app_url: str | None = Field(default=None, alias="APP_URL")
+    cors_origins: str | None = Field(default=None, alias="CORS_ORIGINS")
+
+    @property
+    def resolved_web_base_url(self) -> str:
+        """Public web origin for worker completion callbacks (WEB_BASE_URL -> APP_URL)."""
+        return (self.web_base_url or self.app_url or "http://localhost:3000").rstrip("/")
+
+    @property
+    def resolved_cors_origins(self) -> list[str]:
+        if self.cors_origins:
+            return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+        if self.app_url or self.web_base_url:
+            return [self.resolved_web_base_url]
+        return []
 
     # --- Resolved AI settings -------------------------------------------------
 

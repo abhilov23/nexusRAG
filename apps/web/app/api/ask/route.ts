@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { db } from "@repo/database";
+import { aiServiceHeaders, getAiServiceUrl } from "@/lib/ai-service";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { computeRetrievalMetrics } from "@/lib/evaluations/metrics";
 import { requestJudge, type JudgeResult } from "@/lib/evaluations/judge";
@@ -20,8 +21,6 @@ import {
 } from "@/lib/security/rate-limit";
 
 export const dynamic = "force-dynamic";
-
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 
 const MAX_SOURCE_CHARS = 8_000;
 const MAX_CONTEXT_CHARS = 60_000;
@@ -450,9 +449,9 @@ export async function POST(request: Request): Promise<NextResponse> {
     const startedAt = performance.now();
     let upstream: Response;
     try {
-      upstream = await fetch(`${AI_SERVICE_URL}/ask`, {
+      upstream = await fetch(`${getAiServiceUrl()}/ask`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: aiServiceHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           question,
           repositoryIds: indexed,

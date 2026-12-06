@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@repo/database";
 import { redis } from "@repo/redis";
+import { getAiServiceUrl } from "@/lib/ai-service";
 import {
   RATE_LIMITS,
   checkRateLimit,
@@ -41,13 +42,13 @@ export async function GET(request: Request) {
     );
   }
 
-  const aiServiceUrl = process.env.AI_SERVICE_URL || "http://localhost:8000";
+  const aiServiceUrl = getAiServiceUrl();
 
   const [database, cache, aiService] = await Promise.all([
     timed(() => db.$queryRaw`SELECT 1`),
     timed(() => redis.ping()),
     timed(async () => {
-      const response = await fetch(`${aiServiceUrl.replace(/\/$/, "")}/health`, {
+      const response = await fetch(`${aiServiceUrl}/health`, {
         signal: AbortSignal.timeout(2000),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
