@@ -26,7 +26,7 @@ flowchart LR
 | `backend` (FastAPI / Uvicorn) | `384m` | 1 Uvicorn worker, `--limit-concurrency 16`, `MALLOC_ARENA_MAX=2` |
 | `ai-worker` (Python BullMQ) | `320m` | Incremental Tree-sitter + embedding consumer |
 | `worker` (Node BullMQ) | `192m` | `NODE_OPTIONS=--max-old-space-size=128` archive downloader |
-| `redis` (`7-alpine`) | `96m` | `--maxmemory 64mb`, `volatile-lru`, `--save ""`, AOF + auth required |
+| `redis` (`7-alpine`) | `96m` | `--maxmemory 64mb`, `noeviction`, `--save ""`, AOF + auth required |
 | `caddy` (`2-alpine`) | `64m` | Reverse proxy + automatic TLS; zero Elasticsearch exposure |
 | **Total container ceiling** | **2,080 MiB** | Active RSS stays ~715 MiB; 2 GiB swap protects against ingestion spikes |
 

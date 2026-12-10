@@ -65,7 +65,7 @@ services:
       - --maxmemory
       - 64mb
       - --maxmemory-policy
-      - volatile-lru
+      - noeviction
       - --appendonly
       - "yes"
       - --appendfsync
