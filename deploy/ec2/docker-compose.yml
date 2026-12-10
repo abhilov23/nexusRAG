@@ -4,15 +4,15 @@
 #   - backend (FastAPI AI service, image pulled from GHCR)
 #   - ai-worker (Python BullMQ indexing consumer, same GHCR image)
 #   - worker (TypeScript BullMQ archive downloader -> R2)
+#   - redis (Redis 7 Alpine, 64mb maxmemory, AOF enabled, auth required)
 #   - elasticsearch (single-node, 512m heap, private Docker network only)
 #   - caddy (lightweight HTTP/HTTPS reverse proxy exposing FastAPI only)
 #
 # External managed services (configured in .env):
-#   - Frontend: Vercel
+#   - Frontend: Vercel (connects to Redis on EC2 port 6379 with REDIS_PASSWORD)
 #   - PostgreSQL: Neon / Supabase (DATABASE_URL)
 #   - Vector DB: Qdrant Cloud Free (QDRANT_URL + QDRANT_API_KEY)
 #   - Graph DB: Neo4j AuraDB Free (NEO4J_URI + NEO4J_USERNAME + NEO4J_PASSWORD)
-#   - Queue/Cache: Upstash Redis (REDIS_URL)
 #   - Object Storage: Cloudflare R2 / AWS S3 (R2_* / S3_*)
 
 name: nexusrag-ec2
@@ -54,6 +54,62 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  redis:
+    image: redis:7-alpine
+    container_name: nexusrag-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:-changeme}
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - volatile-lru
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - ""
+      - --tcp-keepalive
+      - "60"
+      - --rename-command
+      - FLUSHALL
+      - ""
+      - --rename-command
+      - FLUSHDB
+      - ""
+      - --rename-command
+      - DEBUG
+      - ""
+      - --rename-command
+      - SHUTDOWN
+      - ""
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-changeme}
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - nexusrag_internal
+    mem_limit: 96m
+    mem_reservation: 32m
+    cpus: 0.25
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning ping | grep -q PONG || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   backend:
     image: ${BACKEND_IMAGE:-ghcr.io/your-github-username/nexusrag-ai-service:latest}
     container_name: nexusrag-backend
@@ -64,15 +120,18 @@ services:
     environment:
       PORT: "8000"
       ELASTICSEARCH_URL: http://elasticsearch:9200
+      REDIS_URL: redis://:${REDIS_PASSWORD:-changeme}@redis:6379
       EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-32}
     expose:
       - "8000"
     depends_on:
       elasticsearch:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - nexusrag_internal
-    mem_limit: 420m
+    mem_limit: 384m
     mem_reservation: 192m
     cpus: 1.0
     stop_grace_period: 30s
@@ -98,9 +157,12 @@ services:
         required: false
     environment:
       ELASTICSEARCH_URL: http://elasticsearch:9200
+      REDIS_URL: redis://:${REDIS_PASSWORD:-changeme}@redis:6379
       EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-32}
     depends_on:
       elasticsearch:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - nexusrag_internal
@@ -125,9 +187,13 @@ services:
         required: false
     environment:
       NODE_OPTIONS: "--max-old-space-size=128"
+      REDIS_URL: redis://:${REDIS_PASSWORD:-changeme}@redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
     networks:
       - nexusrag_internal
-    mem_limit: 220m
+    mem_limit: 192m
     mem_reservation: 96m
     cpus: 0.5
     stop_grace_period: 30s
@@ -155,7 +221,7 @@ services:
         condition: service_healthy
     networks:
       - nexusrag_internal
-    mem_limit: 96m
+    mem_limit: 64m
     cpus: 0.25
     stop_grace_period: 15s
     healthcheck:
@@ -176,5 +242,6 @@ networks:
 
 volumes:
   es_data:
+  redis_data:
   caddy_data:
   caddy_config:

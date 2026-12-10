@@ -8,12 +8,12 @@ Production deployment architecture for running NexusRAG's **FastAPI AI backend**
 flowchart LR
     Client["Developer Browser"] --> Vercel["Next.js Web + API (Vercel)"]
     Vercel -->|HTTPS + INTERNAL_API_KEY| Caddy["Caddy TLS Proxy :80/:443 (EC2)"]
-    Caddy -->|Private Docker Network| Backend["FastAPI Backend :8000 (EC2, 500m cap)"]
+    Caddy -->|Private Docker Network| Backend["FastAPI Backend :8000 (EC2, 384m cap)"]
     Backend -->|Internal HTTP :9200| ES["Elasticsearch 8.15 (EC2, 1024m cap / 512m heap)"]
     Backend -->|HTTPS :6333 + API Key| Qdrant["Qdrant Cloud Free"]
     Backend -->|Bolt TLS :7687| Neo4j["Neo4j AuraDB Free"]
-    Vercel -->|TLS| Redis["Upstash Redis (Queue)"]
-    Backend -->|TLS| Redis
+    Vercel -->|RESP + Auth :6379| Redis["Redis 7 Alpine (EC2, 96m cap / 64m maxmemory)"]
+    Backend -->|Internal TCP :6379| Redis
     Backend -->|HTTPS| R2["Cloudflare R2 / S3 Snapshots"]
 ```
 
@@ -23,9 +23,12 @@ flowchart LR
 | --- | --- | --- |
 | Ubuntu 24.04 + Docker Engine | — | ~280–350 MiB host footprint |
 | `elasticsearch` (`8.15.3`) | `1024m` | `ES_JAVA_OPTS=-Xms512m -Xmx512m`, single-node, ML & security disabled |
-| `backend` (FastAPI / Uvicorn) | `500m` | 1 Uvicorn worker, `--limit-concurrency 16`, `MALLOC_ARENA_MAX=2` |
-| `caddy` (`2-alpine`) | `96m` | Reverse proxy + automatic TLS; zero Elasticsearch exposure |
-| **Total container ceiling** | **1,620 MiB** | Leaves ~428 MiB headroom; 2 GiB swap recommended below |
+| `backend` (FastAPI / Uvicorn) | `384m` | 1 Uvicorn worker, `--limit-concurrency 16`, `MALLOC_ARENA_MAX=2` |
+| `ai-worker` (Python BullMQ) | `320m` | Incremental Tree-sitter + embedding consumer |
+| `worker` (Node BullMQ) | `192m` | `NODE_OPTIONS=--max-old-space-size=128` archive downloader |
+| `redis` (`7-alpine`) | `96m` | `--maxmemory 64mb`, `volatile-lru`, `--save ""`, AOF + auth required |
+| `caddy` (`2-alpine`) | `64m` | Reverse proxy + automatic TLS; zero Elasticsearch exposure |
+| **Total container ceiling** | **2,080 MiB** | Active RSS stays ~715 MiB; 2 GiB swap protects against ingestion spikes |
 
 ---
 
@@ -39,6 +42,7 @@ flowchart LR
    - `SSH (22)` → Your IP only (or GitHub runner IPs)
    - `HTTP (80)` → `0.0.0.0/0` (ACME challenge & redirect)
    - `HTTPS (443)` → `0.0.0.0/0` (Caddy TLS endpoint for Vercel)
+   - `Custom TCP (6379)` → `0.0.0.0/0` (Password-protected Redis for Vercel serverless functions)
    - **Do NOT open ports `9200`, `9300`, `8000`, `6333`, or `7687`.** Elasticsearch runs strictly inside the `nexusrag_internal` Docker bridge network.
 
 ### Add 2 GiB Swap & Kernel Virtual Memory Tuning (Required for Elasticsearch)
