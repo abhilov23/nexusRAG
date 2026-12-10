@@ -144,6 +144,7 @@ def main() -> int:
     )
 
     reserve_failures = 0
+    idle_delay = 1.0
     try:
         while not _stop:
             try:
@@ -156,8 +157,14 @@ def main() -> int:
                 continue
             reserve_failures = 0
             if job is None:
-                time.sleep(0.05)
+                # Back off idle polling so managed Redis command quotas are never burned
+                # while still reacting quickly to SIGTERM.
+                deadline = time.monotonic() + idle_delay
+                while not _stop and time.monotonic() < deadline:
+                    time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+                idle_delay = min(idle_delay * 2.0, 10.0)
                 continue
+            idle_delay = 1.0
             try:
                 process_job(job, settings=settings, client=client)
             except BaseException as error:  # noqa: BLE001 - a bad job must not kill the worker

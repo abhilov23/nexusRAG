@@ -94,6 +94,7 @@ class BullQueue:
 
         self._move_to_active = self.redis.register_script(MOVE_TO_ACTIVE)
         self._promote_delayed = self.redis.register_script(PROMOTE_DELAYED)
+        self._last_promote = 0.0
 
     def close(self) -> None:
         self.redis.close()
@@ -133,10 +134,13 @@ class BullQueue:
 
     def _reserve(self) -> Job | None:
         """Take the next runnable job, or None if nothing is ready."""
-        self._promote_delayed(
-            keys=[self.keys.delayed, self.keys.wait, self.keys.events],
-            args=[int(time.time() * 1000), 100],
-        )
+        now = time.monotonic()
+        if now - self._last_promote >= 5.0:
+            self._last_promote = now
+            self._promote_delayed(
+                keys=[self.keys.delayed, self.keys.wait, self.keys.events],
+                args=[int(time.time() * 1000), 100],
+            )
 
         job_id = self._move_to_active(
             keys=[self.keys.wait, self.keys.active, self.keys.job("")],

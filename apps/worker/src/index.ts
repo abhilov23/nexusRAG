@@ -25,6 +25,8 @@ const worker = new Worker<RepositoryIngestionJob>(
     // Workers issue blocking commands, so BullMQ requires its own connection.
     connection: redisConnectionOptions({ blocking: true }),
     concurrency: 2,
+    drainDelay: 15,
+    stalledInterval: 120_000,
   },
 );
 
