@@ -2,15 +2,29 @@
 
 # NexusRAG
 
-> **Code-aware repository intelligence: Tree-sitter AST indexing, 3-way hybrid retrieval (Qdrant + Elasticsearch + Neo4j), cited RAG answers, and multi-framework evaluation.**
+> **Code-aware repository intelligence: Tree-sitter AST indexing, 3-way hybrid retrieval (Qdrant + Elasticsearch + Neo4j), cited RAG answers, persistent chat threads, and multi-framework evaluation.**
 
-Large repositories overflow LLM context windows and drown naive text chunkers in noise. NexusRAG parses repositories along **Tree-sitter syntax boundaries**, builds a **symbol dependency graph**, and combines **vector search, BM25 lexical search, and graph traversal** via **Reciprocal Rank Fusion (RRF)** before an LLM ever sees a question. Every answer is constrained to retrieved `<source>` blocks with line-level citations, full retrieval trace telemetry, and benchmarked quality metrics.
+[![Watch Video Tutorial](https://img.shields.io/badge/YouTube-Project_Walkthrough_%26_Tutorial-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/KYyYkucNmIg)
+[![Live App](https://img.shields.io/badge/Live_Demo-nexus.abhilov.me-09090b?style=for-the-badge&logo=vercel&logoColor=white)](https://nexus.abhilov.me)
+[![EC2 Deployment Guide](https://img.shields.io/badge/Deploy-AWS_EC2_%2B_Vercel-232F3E?style=for-the-badge&logo=amazonaws&logoColor=white)](deploy/ec2/README.md)
+
+Large repositories overflow LLM context windows and drown naive text chunkers in noise. NexusRAG parses repositories along **Tree-sitter syntax boundaries**, builds a **symbol dependency graph**, and combines **vector search, BM25 lexical search, and graph traversal** via **Reciprocal Rank Fusion (RRF)** before an LLM ever sees a question. Every answer is constrained to retrieved `<source>` blocks with line-level citations, full retrieval trace telemetry, persistent multi-thread chat history, and benchmarked quality metrics.
 
 ```text
 "Where is authentication implemented and how are sessions hashed?"
 "What depends on UserService or calls validateAccessToken?"
 "Trace a request from POST /api/ask through hybrid retrieval to PostgreSQL."
 ```
+
+---
+
+## Video Walkthrough & Tutorial
+
+[![NexusRAG Project Walkthrough & Tutorial](https://img.youtube.com/vi/KYyYkucNmIg/maxresdefault.jpg)](https://youtu.be/KYyYkucNmIg)
+
+> **Watch the full walkthrough on YouTube:** [https://youtu.be/KYyYkucNmIg](https://youtu.be/KYyYkucNmIg)
+>
+> Covers repository onboarding via GitHub, two-stage streaming ingestion, Tree-sitter AST chunking, Neo4j dependency graph exploration, hybrid RRF codebase chat with file/line citations, and the RAG evaluation dashboard.
 
 ---
 
@@ -165,14 +179,14 @@ Measured on this repository via `benchmarks/EVALUATION_REPORT.md` and `benchmark
 
 | Strategy | Chunks | Recall@5 | Recall@10 | MRR@10 | NDCG@10 | MAP@10 | Symbol Recall@10 | Hit@5 | p50 Latency |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fixed-Window (1200c) + 2-Way RRF | 1,300 | 0.938 | 0.938 | 0.635 | 0.697 | 0.589 | 0.000 | 1.000 | 356.15 ms |
-| Tree-sitter AST + Dense Vector | 872 | 0.729 | 0.854 | 0.729 | 0.709 | 0.627 | 0.490 | 0.812 | 17.49 ms |
-| Tree-sitter AST + BM25 Lexical | 872 | 0.812 | 0.906 | 0.811 | 0.788 | 0.716 | 0.771 | 0.938 | 184.74 ms |
-| Tree-sitter AST + 2-Way RRF | 872 | **0.938** | **0.938** | **0.830** | **0.816** | **0.748** | 0.583 | **1.000** | 205.79 ms |
-| **NexusRAG (AST + 3-Way RRF + Graph)** | 872 | 0.875 | **0.938** | 0.792 | 0.798 | 0.729 | **0.740** | 0.938 | 231.76 ms |
+| Fixed-Window (1200c) + 2-Way RRF | 1,300 | 0.938 | 0.938 | 0.635 | 0.697 | 0.589 | 0.000 | 1.000 | 375.32 ms |
+| Tree-sitter AST + Dense Vector | 872 | 0.729 | 0.854 | 0.729 | 0.709 | 0.627 | 0.490 | 0.812 | 16.87 ms |
+| Tree-sitter AST + BM25 Lexical | 872 | 0.812 | 0.906 | 0.811 | 0.788 | 0.716 | 0.771 | 0.938 | 194.67 ms |
+| Tree-sitter AST + 2-Way RRF | 872 | **0.938** | **0.938** | **0.830** | **0.816** | **0.748** | 0.583 | **1.000** | 215.87 ms |
+| **NexusRAG (AST + 3-Way RRF + Graph)** | 872 | 0.875 | **0.938** | 0.792 | 0.798 | 0.729 | **0.740** | 0.938 | 218.88 ms |
 
 **Key Takeaways:**
-- **AST vs. Fixed-Window**: Tree-sitter AST chunking cuts chunk count by **32.9%** (`872` vs `1,300`), lowers p50 retrieval latency by **42.2%** (`205.79 ms` vs `356.15 ms`), and improves **MRR@10 by +30.7%** (`0.635 → 0.830`) and **NDCG@10 by +17.1%** (`0.697 → 0.816`).
+- **AST vs. Fixed-Window**: Tree-sitter AST chunking cuts chunk count by **32.9%** (`872` vs `1,300`), lowers p50 retrieval latency by **42.5%** (`215.87 ms` vs `375.32 ms`), and improves **MRR@10 by +30.7%** (`0.635 → 0.830`) and **NDCG@10 by +17.1%** (`0.697 → 0.816`).
 - **Hybrid Fusion vs. Single Signal**: 2-Way RRF beats Dense-only (`+13.9%` MRR@10, `+18.8%` Hit@5) and BM25-only (`+12.6%` Recall@5).
 - **Graph Expansion Impact**: Adding Neo4j 3-Way graph traversal boosts **Symbol Recall@10 by +26.8%** (`0.583 → 0.740`) over 2-Way RRF while achieving **93.8% Context Recall** and **91.7% Symbol Grounding Coverage** by pulling in callers, callees, and imported definitions across modules.
 
@@ -226,9 +240,13 @@ nexusrag/
 │   ├── eslint-config/      # Shared ESLint flat configs
 │   └── typescript-config/  # Shared tsconfig presets
 ├── benchmarks/             # Reproducible evaluation reports (latest_eval.json, EVALUATION_REPORT.md)
+├── deploy/ec2/             # Production AWS EC2 t3.small stack (Compose, Caddyfile, guide)
+├── docker/                 # Unified container entrypoint
 ├── scripts/                # Environment doctor (pnpm doctor / pnpm env:check)
+├── Dockerfile              # Unified multi-stage container build
 ├── docker-compose.yml      # Local Postgres, Redis, Qdrant, Elasticsearch, Neo4j, MinIO
-└── .github/workflows/ci.yml
+├── render.yaml             # Optional Render multi-service blueprint
+└── .github/workflows/      # CI checks (ci.yml) + GHCR/EC2 auto-deploy (deploy-ec2.yml)
 ```
 
 ---
@@ -290,19 +308,29 @@ pnpm ai:worker    # Python indexing queue consumer
 
 ## Deploying Online
 
-NexusRAG is structured for split cloud deployment (for example, **Vercel** for Next.js + **Render / Railway / Fly.io** for the Python AI service and workers, or all four services via [render.yaml](render.yaml) and Docker).
+NexusRAG runs in production with **Vercel** serving the Next.js frontend and edge APIs alongside a single **AWS EC2 `t3.small` (2 vCPU / 2 GiB RAM)** instance running the FastAPI AI service, workers, Elasticsearch, Redis, and Caddy (or all services on Render/Railway via [render.yaml](render.yaml)).
 
 ```mermaid
 flowchart LR
-    Users["Developers"] --> Web["nexusrag-web (Vercel / Docker)\nAPP_URL=https://app.example.com"]
-    Web -->|"AI_SERVICE_URL + Bearer INTERNAL_API_KEY"| AI["nexusrag-ai (Render / Railway)\nPOST /ask, /judge"]
-    Web --> PG[("Managed PostgreSQL\n(Neon / Supabase / Aiven)")]
-    Web --> Redis[("Managed Redis\n(Upstash rediss://)")]
-    Redis --> TSWorker["nexusrag-worker (Docker)"]
-    Redis --> PyWorker["nexusrag-ai-worker (Docker)"]
+    Users["Developers"] --> Web["Next.js Web + API (Vercel)"]
+    Web --> PG[("Neon PostgreSQL")]
+    Web -->|"RESP + Auth :6379"| Redis[("Redis 7 Alpine (EC2, 64m cap)")]
+    Web -->|"HTTP/HTTPS + INTERNAL_API_KEY"| Caddy["Caddy Proxy :80/:443 (EC2)"]
+
+    subgraph EC2["AWS EC2 t3.small (2 vCPU / 2 GiB RAM)"]
+        Caddy --> Backend["FastAPI AI Service (384m cap)"]
+        Redis --> TSWorker["TS Ingestion Worker (192m cap)"]
+        Redis --> PyWorker["Python AI Worker (320m cap)"]
+        Backend --> ES[("Elasticsearch 8.15 (1024m cap / 512m heap)")]
+        PyWorker --> ES
+    end
+
     TSWorker --> R2[("Cloudflare R2 / S3")]
     PyWorker --> R2
-    PyWorker --> Stores[("Qdrant Cloud + Elastic + Neo4j Aura")]
+    PyWorker --> Qdrant[("Qdrant Cloud Free")]
+    PyWorker --> Neo4j[("Neo4j AuraDB Free")]
+    Backend --> Qdrant
+    Backend --> Neo4j
     PyWorker -->|"APP_URL + Bearer INTERNAL_API_KEY"| Web
 ```
 
@@ -317,7 +345,7 @@ flowchart LR
    - Deploy `nexusrag-ai` (web service, health check `/health`), `nexusrag-ai-worker` (`uv run ai-service`), and `nexusrag-worker` (`node apps/worker/dist/index.js`) with the shared environment variables (`DATABASE_URL`, `REDIS_URL`, `QDRANT_*`, `ELASTICSEARCH_*`, `NEO4J_*`, `R2_*`/`S3_*`, `LLM_*`, `EMBEDDING_*`, `APP_URL`, `INTERNAL_API_KEY`).
    - When `INTERNAL_API_KEY` is set, `/ask`, `/judge`, `DELETE /repositories/{id}`, and `/api/internal/indexing-complete` all require Bearer authentication while `/health`, `/ready`, and `/api/status` remain open for platform health probes.
 3. **AWS EC2 `t3.small` (2 vCPU / 2 GiB RAM) Production Deployment**:
-   - See [deploy/ec2/README.md](deploy/ec2/README.md) for the single-EC2 stack (`FastAPI` + private `Elasticsearch` + `Caddy`) paired with Vercel, Qdrant Cloud Free, and Neo4j AuraDB Free, plus automated GitHub Actions CI/CD via [deploy-ec2.yml](.github/workflows/deploy-ec2.yml).
+   - See [deploy/ec2/README.md](deploy/ec2/README.md) for the single-EC2 stack (`FastAPI` + `ai-worker` + `worker` + private `Elasticsearch` + low-memory `Redis 7` + `Caddy`) paired with Vercel, Neon PostgreSQL, Qdrant Cloud Free, Neo4j AuraDB Free, and Cloudflare R2, plus automated GitHub Actions CI/CD via [deploy-ec2.yml](.github/workflows/deploy-ec2.yml).
 
 ---
 
